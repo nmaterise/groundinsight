@@ -352,11 +352,26 @@ What it does:
    `loop.network.res_buses("pe_fault")` and the other tables work as usual.
 
 Every branch that carries fault current needs `phase_impedance_formula`; a
-missing one raises, because the loop impedance cannot be guessed. The result
+missing one raises, because the loop impedance cannot be guessed.
+`line_pe_cable_type(name, line_mm2, pe_mm2, spacing_mm=...)` builds such a
+type for a cable or mains cord — line conductor as phase, PE as grounding
+conductor, Carson formulas in `f` and `rho`, lengths in km:
+
+```python
+import groundinsight as gi
+
+cord = gi.line_pe_cable_type("H05VV-F 3G1.0", 1.0, spacing_mm=2.6)
+print(cord.phase_impedance_formula[:60])
+```
+
+For a verification give `r_line_ohm_per_km` / `r_pe_ohm_per_km` from the
+IEC 60228 maxima at the conductor temperature of the check: the default,
+nominal resistance at 20 °C, gives a higher fault current than the cable will
+deliver. The result
 is exact for radial installations and for meshes of one cable construction;
 the test suite checks it against the fully coupled multi-conductor model.
 The existing Thévenin source does not close this loop: on the example above
-it gives an EPR of 203.6 V at the appliance, the closed loop 109.5 V.
+it gives an EPR of 203.7 V at the appliance, the closed loop 109.6 V.
 
 `check_automatic_disconnection` evaluates the inequality only — TN:
 `Z_s · I_a ≤ U_0`; TT: `R_A · I_a ≤ U_L` (50 V by default) with `R_A` the EPR

@@ -17,6 +17,7 @@ from .fault_loop import (
     DisconnectionCheck,
     FaultLoopResult,
     check_automatic_disconnection,
+    line_pe_cable_type,
     solve_fault_loop,
 )
 from .inverse_rho import find_max_rho_scaling
@@ -59,6 +60,7 @@ __all__ = [
     "DisconnectionCheck",
     "solve_fault_loop",
     "check_automatic_disconnection",
+    "line_pe_cable_type",
     "find_max_rho_scaling",
     "evaluate_max_epr_under_k",
     "find_max_rho_f_scaling",

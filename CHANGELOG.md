@@ -55,10 +55,14 @@ version section when a release is cut.
   fully coupled model of the test suite it agrees to 1e-9 for a radial TN-S
   circuit, a TT circuit and a ring of one cable construction. On the
   documented 230 V TN-S example the existing Thevenin source gives an EPR of
-  203.6 V at the appliance where the closed loop gives 109.5 V.
+  203.7 V at the appliance where the closed loop gives 109.6 V.
   `check_automatic_disconnection` evaluates the TN (`Z_s * I_a <= U_0`) and TT
   (`R_A * I_a <= U_L`) conditions of IEC 60364-4-41 for a device current the
-  caller supplies.
+  caller supplies. `line_pe_cable_type` builds the branch type of a cable or
+  mains cord from line and PE cross-section and spacing, with Carson formulas
+  in `f` and `rho` and `Z_red` as its phase impedance; resistances can be set
+  to the IEC 60228 maxima, since the nominal default is unconservative for a
+  disconnection check.
 
 ### Internal
 

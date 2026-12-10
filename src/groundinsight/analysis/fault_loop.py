@@ -91,6 +91,7 @@ from groundinsight.network_operations import (
 )
 
 __all__ = [
+    "line_pe_cable_type",
     "FaultLoopResult",
     "DisconnectionCheck",
     "solve_fault_loop",
@@ -139,7 +140,7 @@ class FaultLoopResult(BaseModel):
     >>> import groundinsight as gi
     >>> loop = gi.analysis.fault_loop.example_loop()
     >>> round(abs(loop.z_loop[50.0]), 3), round(abs(loop.epr_fault_bus[50.0]), 1)
-    (0.536, 109.5)
+    (0.538, 109.6)
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -376,17 +377,14 @@ def solve_fault_loop(
     A single 50 m cable whose PE returns the fault current to the star point:
 
     >>> import groundinsight as gi
-    >>> cable = gi.BranchType(name="NYM", grounding_conductor=True,
-    ...                       self_impedance_formula="(0.00694+0.00079*j)*l",
-    ...                       mutual_impedance_formula="(0.0000493+0.00049*j)*l",
-    ...                       phase_impedance_formula="(0.00699+0.00048*j)*l")
+    >>> cable = gi.line_pe_cable_type("NYM 3x2.5", 2.5, spacing_mm=5.0)
     >>> net = gi.create_network(name="lv", frequencies=[50.0])
     >>> for name, r in (("TR", 2.0), ("AP", 100.0)):
     ...     _ = gi.create_bus(name=name, network=net, type=gi.BusType(
     ...         name=name, system_type="LV", voltage_level=0.4,
     ...         impedance_formula=f"{r} + 0*rho"))
     >>> _ = gi.create_branch(name="k", type=cable, from_bus="TR", to_bus="AP",
-    ...                      length=50.0, network=net)
+    ...                      length=0.050, network=net)
     >>> _ = gi.create_fault(name="pe_fault", bus="AP", network=net)
     >>> loop = gi.solve_fault_loop(net, "pe_fault", "TR", u0=230.0, z_src=0.05)
     >>> round(abs(loop.i_fault[50.0]))
@@ -481,7 +479,7 @@ def check_automatic_disconnection(
     >>> loop = gi.analysis.fault_loop.example_loop()
     >>> check = gi.check_automatic_disconnection(loop, i_a=160.0)
     >>> check.passed, round(check.value, 1)
-    (True, 85.8)
+    (True, 86.0)
     """
     if not i_a > 0:
         raise ValueError(f"i_a must be a positive current, got {i_a!r}.")
@@ -519,8 +517,9 @@ def example_loop() -> FaultLoopResult:
     board ``DB`` (30 Ohm) over 80 m of a 25 mm² cable, which feeds an
     appliance ``AP`` (200 Ohm, through its own contact with earth) over 30 m
     of a 2.5 mm² cable; each cable's PE has the cross-section of its line
-    conductor. The impedances are per-metre Carson values at 50 Hz for
-    100 Ohm*m; they illustrate, they are not data-sheet values.
+    conductor. The types come from :func:`line_pe_cable_type` (nominal
+    resistances, 100 Ohm*m soil); they illustrate, they are not data-sheet
+    values.
 
     Returns
     -------
@@ -542,36 +541,135 @@ def example_loop() -> FaultLoopResult:
             type=BusType(name=name, system_type="LV", voltage_level=0.4,
                          impedance_formula=f"{r} + 0*rho"),
         )
-    supply = _two_core_cable("NYY_25", *_carson_pair(25.0, 0.012))
-    final = _two_core_cable("NYM_2.5", *_carson_pair(2.5, 0.005))
-    create_branch(name="k_sup", type=supply, from_bus="TR", to_bus="DB", length=80.0, network=net)
-    create_branch(name="k_fin", type=final, from_bus="DB", to_bus="AP", length=30.0, network=net)
+    supply = line_pe_cable_type("NYY_25", 25.0, spacing_mm=12.0)
+    final = line_pe_cable_type("NYM_2.5", 2.5, spacing_mm=5.0)
+    create_branch(name="k_sup", type=supply, from_bus="TR", to_bus="DB", length=0.080, network=net)
+    create_branch(name="k_fin", type=final, from_bus="DB", to_bus="AP", length=0.030, network=net)
     create_fault(name="pe_fault", bus="AP", network=net)
     return solve_fault_loop(net, "pe_fault", "TR", u0=230.0, z_src=0.01 + 0.04j)
 
 
-def _formula(z: complex) -> str:
-    """A per-metre complex impedance as a formula in the length ``l``."""
-    return f"({z.real!r}+{z.imag!r}*j)*l"
+#: Resistivity at 20 degC in Ohm*mm2/m (IEC 60028 annealed copper; aluminium).
+CONDUCTOR_RESISTIVITY = {"Cu": 0.017241, "Al": 0.028264}
 
 
-def _two_core_cable(name: str, zpp: complex, zss: complex, zm: complex) -> BranchType:
-    """A cable type whose PE is the grounding conductor, from per-metre values."""
-    return BranchType(
-        name=name, grounding_conductor=True,
-        self_impedance_formula=_formula(zss), mutual_impedance_formula=_formula(zm),
-        phase_impedance_formula=_formula(zpp - zm * zm / zss),
+def _carson_self(r_per_km: float, gmr_m: float) -> str:
+    """Carson self impedance per km with earth return, as a formula in f, rho."""
+    return f"({r_per_km!r} + pi**2*1e-4*f + j*4*pi*1e-4*f*log(658*sqrt(rho/f)/{gmr_m!r}))"
+
+
+def _cable_data(line_mm2, pe_mm2, spacing_mm, material, r_line, r_pe):
+    """Validate the cable inputs; return conductor radii (mm) and Ohm/km."""
+    if material not in CONDUCTOR_RESISTIVITY:
+        raise ValueError(f"material must be one of {sorted(CONDUCTOR_RESISTIVITY)}, got {material!r}.")
+    for label, value in (("line_mm2", line_mm2), ("pe_mm2", pe_mm2), ("spacing_mm", spacing_mm)):
+        if not value > 0:
+            raise ValueError(f"{label} must be positive, got {value!r}.")
+    radius = {k: math.sqrt(a / math.pi) for k, a in (("L", line_mm2), ("PE", pe_mm2))}
+    if spacing_mm <= radius["L"] + radius["PE"]:
+        raise ValueError(
+            f"spacing_mm={spacing_mm} does not exceed the sum of the conductor radii "
+            f"({radius['L'] + radius['PE']:.3g} mm): the conductors would overlap."
+        )
+    rho_c = CONDUCTOR_RESISTIVITY[material]
+    r_l = 1e3 * rho_c / line_mm2 if r_line is None else r_line
+    r_p = 1e3 * rho_c / pe_mm2 if r_pe is None else r_pe
+    if not (r_l > 0 and r_p > 0):
+        raise ValueError("Conductor resistances must be positive.")
+    return radius, r_l, r_p
+
+
+def line_pe_cable_type(
+    name: str,
+    line_mm2: float,
+    pe_mm2: Optional[float] = None,
+    *,
+    spacing_mm: float,
+    material: Literal["Cu", "Al"] = "Cu",
+    r_line_ohm_per_km: Optional[float] = None,
+    r_pe_ohm_per_km: Optional[float] = None,
+    description: Optional[str] = None,
+) -> BranchType:
+    r"""
+    Branch type of a low-voltage cable or mains cord: line conductor plus PE.
+
+    The PE is the grounding conductor, the line conductor the phase. Per km,
+    with Carson's earth return (depth ``658 sqrt(rho/f)`` m, as in
+    *Bus and branch types from data sheets*),
+
+    .. math::
+
+        Z_{pp}' = R_L' + \pi^2 10^{-4} f + j\,4\pi 10^{-4} f
+                  \ln\frac{D_E}{\mathrm{GMR}_L}, \quad
+        Z_{ss}' = R_{PE}' + \ldots\ln\frac{D_E}{\mathrm{GMR}_{PE}}, \quad
+        Z_m' = \pi^2 10^{-4} f + j\,4\pi 10^{-4} f \ln\frac{D_E}{d},
+
+    and ``phase_impedance_formula`` is ``Z_red = Z_pp - Z_m^2 / Z_ss``, the
+    value :func:`solve_fault_loop` needs. The metallic line-PE loop
+    ``Z_pp + Z_ss - 2 Z_m = R_L' + R_PE' + j 4 pi 1e-4 f ln(d^2 / (GMR_L GMR_PE))``
+    does not depend on the soil. The formulas are in ``f``, ``rho`` and ``l``
+    (km) and hold at every frequency of the network, 0 Hz as a limit.
+
+    Parameters
+    ----------
+    name : str
+        Name of the type.
+    line_mm2 : float
+        Cross-section of the line conductor, in mm².
+    pe_mm2 : float, optional
+        Cross-section of the PE conductor, in mm². Defaults to ``line_mm2``.
+    spacing_mm : float
+        Centre distance between line and PE conductor, in mm.
+    material : {'Cu', 'Al'}, optional
+        Conductor material for the default resistances. Defaults to ``'Cu'``.
+    r_line_ohm_per_km, r_pe_ohm_per_km : float, optional
+        Conductor resistances in Ohm/km, overriding the value from
+        resistivity and nominal cross-section. Give the maximum resistance of
+        IEC 60228 at the conductor temperature of the check for a verification:
+        the default is the nominal 20 degC value, which is *lower* and gives a
+        higher, unconservative fault current.
+    description : str, optional
+        Description of the type.
+
+    Returns
+    -------
+    BranchType
+        A type with ``grounding_conductor=True`` and self, mutual and phase
+        impedance formulas.
+
+    Raises
+    ------
+    ValueError
+        For a non-positive cross-section, spacing or resistance, or a spacing
+        that does not exceed the sum of the two conductor radii.
+
+    Notes
+    -----
+    The geometric mean radius is that of a solid round conductor,
+    ``r e^{-1/4}``. Stranded conductors have a slightly smaller one; the
+    loop reactance of a cord is a few per cent of its resistance, so the
+    difference rarely matters at 50 Hz.
+
+    Examples
+    --------
+    >>> import groundinsight as gi
+    >>> cord = gi.line_pe_cable_type("H05VV-F 3G1.0", 1.0, spacing_mm=2.6)
+    >>> cord.grounding_conductor, "log" in cord.phase_impedance_formula
+    (True, True)
+    """
+    pe_mm2 = line_mm2 if pe_mm2 is None else pe_mm2
+    radius, r_l, r_pe = _cable_data(
+        line_mm2, pe_mm2, spacing_mm, material, r_line_ohm_per_km, r_pe_ohm_per_km
     )
-
-
-def _carson_pair(area_mm2: float, spacing_m: float, rho: float = 100.0, f: float = 50.0):
-    """Per-metre ``(Z_pp, Z_ss, Z_m)`` of two equal Cu cores with earth return."""
-    mu0 = 4e-7 * math.pi
-    omega = 2 * math.pi * f
-    r_dc = 1.72e-8 / (area_mm2 * 1e-6)
-    gmr = 0.7788 * math.sqrt(area_mm2 * 1e-6 / math.pi)
-    depth = 658.5 * math.sqrt(rho / f)
-    r_earth = mu0 * omega / 8
-    self_z = r_dc + r_earth + 1j * omega * mu0 / (2 * math.pi) * math.log(depth / gmr)
-    mutual = r_earth + 1j * omega * mu0 / (2 * math.pi) * math.log(depth / spacing_m)
-    return self_z, self_z, mutual
+    gmr = {k: 1e-3 * r * math.exp(-0.25) for k, r in radius.items()}
+    z_pp = _carson_self(r_l, gmr["L"])
+    z_ss = _carson_self(r_pe, gmr["PE"])
+    z_m = _carson_self(0.0, 1e-3 * spacing_mm)
+    return BranchType(
+        name=name,
+        description=description,
+        grounding_conductor=True,
+        self_impedance_formula=f"{z_ss}*l",
+        mutual_impedance_formula=f"{z_m}*l",
+        phase_impedance_formula=f"({z_pp} - {z_m}**2/{z_ss})*l",
+    )

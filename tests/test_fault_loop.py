@@ -7,9 +7,10 @@ law (Tellegen sum over the phase currents). The oracle,
 :func:`tests._reference_mna.solve_coupled`, solves phase conductors, PE
 conductors and electrodes of the same installation simultaneously with the
 EMF as its excitation, in the physical sign frame. Its phase-earth impedance
-``Z_pp`` is taken from the per-metre construction data (``_carson_pair``),
-not from the package's ``phase_impedance``, so the reduction ``Z_red ->
-Z_pp`` is checked as well.
+``Z_pp`` is taken from a numeric Carson evaluation of the construction data
+(``_carson``), not from the package's ``phase_impedance``, so the symbolic
+formulas of ``line_pe_cable_type`` and the reduction ``Z_red -> Z_pp`` are
+checked as well. Lengths are in km, the package convention.
 """
 
 import copy
@@ -26,8 +27,21 @@ E = 230.0
 Z_SRC = 0.01 + 0.04j
 
 
-def _cable(name, area_mm2, spacing, grounding_conductor=True):
-    zpp, zss, zm = fl._carson_pair(area_mm2, spacing)
+def _carson(area_mm2, spacing_mm, rho=100.0, f=F):
+    """Per-km ``(Z_pp, Z_ss, Z_m)`` of two equal Cu cores, evaluated numerically."""
+    r = 1e3 * 0.017241 / area_mm2
+    gmr = 1e-3 * math.sqrt(area_mm2 / math.pi) * math.exp(-0.25)
+    depth = 658 * math.sqrt(rho / f)
+    earth = math.pi**2 * 1e-4 * f
+    x = 4 * math.pi * 1e-4 * f
+    zself = r + earth + 1j * x * math.log(depth / gmr)
+    zm = earth + 1j * x * math.log(depth / (1e-3 * spacing_mm))
+    return zself, zself, zm
+
+
+def _cable(name, area_mm2, spacing_mm, grounding_conductor=True):
+    """``(type, Z_pp per km)``; without a PE the type has a line conductor only."""
+    zpp, _, _ = _carson(area_mm2, spacing_mm)
     if not grounding_conductor:
         return (
             gi.BranchType(
@@ -37,19 +51,7 @@ def _cable(name, area_mm2, spacing, grounding_conductor=True):
             ),
             zpp,
         )
-    zred = zpp - zm * zm / zss
-
-    def term(z):
-        return f"({z.real!r}+{z.imag!r}*j)*l"
-
-    return (
-        gi.BranchType(
-            name=name, grounding_conductor=True,
-            self_impedance_formula=term(zss), mutual_impedance_formula=term(zm),
-            phase_impedance_formula=term(zred),
-        ),
-        zpp,
-    )
+    return gi.line_pe_cable_type(name, area_mm2, spacing_mm=spacing_mm), zpp
 
 
 def _bus(net, name, r):
@@ -85,9 +87,9 @@ def _oracle(net, zpp, supply_bus):
 
 
 def _tn_s():
-    sup = _cable("NYY_25", 25.0, 0.012)
-    fin = _cable("NYM_2.5", 2.5, 0.005)
-    spec = [("k_sup", "TR", "DB", 80.0, sup), ("k_fin", "AP", "DB", 30.0, fin)]
+    sup = _cable("NYY_25", 25.0, 12.0)
+    fin = _cable("NYM_2.5", 2.5, 5.0)
+    spec = [("k_sup", "TR", "DB", 0.080, sup), ("k_fin", "AP", "DB", 0.030, fin)]
     return _network(spec, {"TR": 2.0, "DB": 30.0, "AP": 200.0}, "AP")
 
 
@@ -98,8 +100,8 @@ def _tn_s():
         pytest.param(
             lambda: _network(
                 [
-                    ("k_sup", "TR", "DB", 80.0, _cable("L+N", 25.0, 0.012, False)),
-                    ("k_fin", "DB", "AP", 30.0, _cable("NYM_2.5", 2.5, 0.005)),
+                    ("k_sup", "TR", "DB", 0.080, _cable("L+N", 25.0, 12.0, False)),
+                    ("k_fin", "DB", "AP", 0.030, _cable("NYM_2.5", 2.5, 5.0)),
                 ],
                 {"TR": 2.0, "DB": 30.0, "AP": 200.0},
                 "AP",
@@ -109,10 +111,10 @@ def _tn_s():
         pytest.param(
             lambda: _network(
                 [
-                    ("a1", "TR", "A", 50.0, _cable("C", 10.0, 0.008)),
-                    ("a2", "A", "F", 20.0, _cable("C", 10.0, 0.008)),
-                    ("b1", "TR", "B", 40.0, _cable("C", 10.0, 0.008)),
-                    ("b2", "F", "B", 60.0, _cable("C", 10.0, 0.008)),
+                    ("a1", "TR", "A", 0.050, _cable("C", 10.0, 8.0)),
+                    ("a2", "A", "F", 0.020, _cable("C", 10.0, 8.0)),
+                    ("b1", "TR", "B", 0.040, _cable("C", 10.0, 8.0)),
+                    ("b2", "F", "B", 0.060, _cable("C", 10.0, 8.0)),
                 ],
                 {"TR": 2.0, "A": 50.0, "B": 50.0, "F": 100.0},
                 "F",
@@ -141,15 +143,15 @@ def test_tt_current_is_set_by_the_electrodes():
     # with (PE + board electrode), and the transformer electrode R_B.
     net, _ = _network(
         [
-            ("k_sup", "TR", "DB", 80.0, _cable("L+N", 25.0, 0.012, False)),
-            ("k_fin", "DB", "AP", 30.0, _cable("NYM_2.5", 2.5, 0.005)),
+            ("k_sup", "TR", "DB", 0.080, _cable("L+N", 25.0, 12.0, False)),
+            ("k_fin", "DB", "AP", 0.030, _cable("NYM_2.5", 2.5, 5.0)),
         ],
         {"TR": 2.0, "DB": 30.0, "AP": 200.0},
         "AP",
     )
     loop = gi.solve_fault_loop(net, "pe_fault", "TR", u0=E, z_src=Z_SRC)
     r_cu = 1.72e-8
-    r_sup, r_fin = r_cu / 25e-6 * 80.0, r_cu / 2.5e-6 * 30.0
+    r_sup, r_fin = r_cu / 25e-6 * 80.0, r_cu / 2.5e-6 * 30.0  # metres
     earth = 1.0 / (1.0 / 200.0 + 1.0 / (r_fin + 30.0))
     closed_form = E / (Z_SRC.real + r_sup + r_fin + earth + 2.0)
     assert abs(loop.i_fault[F]) == pytest.approx(closed_form, rel=0.01)
@@ -163,12 +165,12 @@ def test_example_loop_numbers_and_input_untouched():
     assert net.model_dump_json() == before
     assert net.results == {}
     assert list(loop.network.sources) == [fl.SUPPLY_SOURCE_NAME]
-    assert abs(loop.i_fault[F]) == pytest.approx(428.8278849433, rel=1e-9)
+    assert abs(loop.i_fault[F]) == pytest.approx(427.8424351065, rel=1e-9)
     # Z_s against a hand sum of the metallic loop: line + PE of both cables
     # plus Z_src, with the earth path in parallel a little lower.
     metallic = Z_SRC
-    for area, spacing, length in ((25.0, 0.012, 80.0), (2.5, 0.005, 30.0)):
-        zpp, zss, zm = fl._carson_pair(area, spacing)
+    for area, spacing, length in ((25.0, 12.0, 0.080), (2.5, 5.0, 0.030)):
+        zpp, zss, zm = _carson(area, spacing)
         metallic += (zpp + zss - 2 * zm) * length
     assert abs(loop.z_loop[F]) < abs(metallic)
     assert abs(loop.z_loop[F]) == pytest.approx(abs(metallic), rel=0.02)
@@ -183,13 +185,13 @@ def test_existing_thevenin_source_differs_on_the_same_loop():
     with pytest.warns(gi.ModelAssumptionWarning, match="Thevenin"):
         gi.run_fault(net, "pe_fault")
     epr = next(b.uepr for b in net.results["pe_fault"].buses if b.name == "AP")
-    assert epr == pytest.approx(203.57, abs=0.01)
+    assert epr == pytest.approx(203.68, abs=0.01)
     assert abs(loop.epr_fault_bus[F]) == pytest.approx(109.55, abs=0.01)
 
 
 def test_several_frequencies_need_a_table():
-    sup = _cable("NYY_25", 25.0, 0.012)
-    net, _ = _network([("k", "TR", "AP", 50.0, sup)], {"TR": 2.0, "AP": 50.0}, "AP", (50.0, 250.0))
+    sup = _cable("NYY_25", 25.0, 12.0)
+    net, _ = _network([("k", "TR", "AP", 0.050, sup)], {"TR": 2.0, "AP": 50.0}, "AP", (50.0, 250.0))
     with pytest.raises(ValueError, match="single number"):
         gi.solve_fault_loop(net, "pe_fault", "TR", u0=E)
     with pytest.raises(ValueError, match="no value at"):
@@ -204,9 +206,9 @@ def test_several_frequencies_need_a_table():
 def test_missing_phase_impedance_is_an_error():
     btype = gi.BranchType(
         name="no_phase", grounding_conductor=True,
-        self_impedance_formula="(0.0007+0.0006*j)*l", mutual_impedance_formula="0.0005*j*l",
+        self_impedance_formula="(0.7+0.6*j)*l", mutual_impedance_formula="0.5*j*l",
     )
-    net, _ = _network([("k", "TR", "AP", 50.0, (btype, 0j))], {"TR": 2.0, "AP": 50.0}, "AP")
+    net, _ = _network([("k", "TR", "AP", 0.050, (btype, 0j))], {"TR": 2.0, "AP": 50.0}, "AP")
     with pytest.raises(ValueError, match="phase impedance"):
         gi.solve_fault_loop(net, "pe_fault", "TR", u0=E)
 
@@ -239,3 +241,56 @@ def test_disconnection_conditions_by_hand():
     with pytest.raises(ValueError, match="'TN' or 'TT'"):
         gi.check_automatic_disconnection(loop, i_a=1.0, system="IT")
     assert math.isfinite(tn.i_fault)
+
+
+def _impedances(btype, rho, f, length=1.0):
+    """Evaluate ``(Z_ss, Z_m, Z_red)`` of a type through a one-branch network."""
+    net = gi.create_network(name="t", frequencies=[f])
+    for name in ("a", "b"):
+        gi.create_bus(name=name, network=net, type=gi.BusType(
+            name=name, system_type="LV", voltage_level=0.4, impedance_formula="1 + 0*rho"))
+    br = gi.create_branch(name="k", type=btype, from_bus="a", to_bus="b", length=length,
+                          specific_earth_resistance=rho, network=net)
+
+    def value(table):
+        return complex(table[f].real, table[f].imag)
+
+    return value(br.self_impedance), value(br.mutual_impedance), value(br.phase_impedance)
+
+
+@pytest.mark.parametrize("rho, f", [(30.0, 50.0), (100.0, 50.0), (1000.0, 1000.0)])
+def test_cable_type_metallic_loop_is_the_two_wire_closed_form(rho, f):
+    # Z_pp + Z_ss - 2 Z_m: the earth return cancels, leaving the two-wire loop.
+    btype = gi.line_pe_cable_type("cord", 1.5, 1.0, spacing_mm=2.8)
+    zss, zm, zred = _impedances(btype, rho, f)
+    zpp = zred + zm * zm / zss
+    gmr_l = 1e-3 * math.sqrt(1.5 / math.pi) * math.exp(-0.25)
+    gmr_pe = 1e-3 * math.sqrt(1.0 / math.pi) * math.exp(-0.25)
+    closed = (17.241 / 1.5 + 17.241 / 1.0
+              + 1j * 4 * math.pi * 1e-4 * f * math.log(2.8e-3**2 / (gmr_l * gmr_pe)))
+    assert zpp + zss - 2 * zm == pytest.approx(closed, rel=1e-9)
+
+
+def test_cable_type_against_numeric_carson_and_overrides():
+    zss, zm, zred = _impedances(gi.line_pe_cable_type("c", 2.5, spacing_mm=5.0), 100.0, F)
+    n_pp, n_ss, n_m = _carson(2.5, 5.0)
+    assert (zss, zm) == (pytest.approx(n_ss, rel=1e-12), pytest.approx(n_m, rel=1e-12))
+    assert zred == pytest.approx(n_pp - n_m**2 / n_ss, rel=1e-12)
+    # IEC 60228 maximum for class 1, 2.5 mm2 Cu is 7.41 Ohm/km: the override wins
+    zss_max, _, _ = _impedances(
+        gi.line_pe_cable_type("c", 2.5, spacing_mm=5.0, r_pe_ohm_per_km=7.41), 100.0, F)
+    assert zss_max.real - zss.real == pytest.approx(7.41 - 17.241 / 2.5, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "kwargs, match",
+    [
+        ({"line_mm2": 0.0, "spacing_mm": 5.0}, "line_mm2"),
+        ({"line_mm2": 2.5, "spacing_mm": 1.0}, "overlap"),
+        ({"line_mm2": 2.5, "spacing_mm": 5.0, "material": "Ag"}, "material"),
+        ({"line_mm2": 2.5, "spacing_mm": 5.0, "r_line_ohm_per_km": -1.0}, "positive"),
+    ],
+)
+def test_cable_type_rejects_bad_input(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        gi.line_pe_cable_type("c", **kwargs)
