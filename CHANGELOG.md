@@ -42,6 +42,24 @@ version section when a release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- **Low-voltage fault loop: `solve_fault_loop` and
+  `check_automatic_disconnection`.** For installations up to 1 kV the fault
+  current of a line-to-PE fault is set by the loop the earthing network is
+  part of (TN: line and PE conductors; TT: the two electrodes), so it cannot
+  be prescribed as the EN 50522 workflow does above 1 kV. `solve_fault_loop`
+  takes the supply EMF `U_0` and `Z_src`, closes the loop with one unit-current
+  solve and Kirchhoff's voltage law, and returns `Z_s`, `I_F = U_0 / Z_s`, the
+  EPR of the fault bus and the scaled solve of the whole network. Against the
+  fully coupled model of the test suite it agrees to 1e-9 for a radial TN-S
+  circuit, a TT circuit and a ring of one cable construction. On the
+  documented 230 V TN-S example the existing Thevenin source gives an EPR of
+  203.6 V at the appliance where the closed loop gives 109.5 V.
+  `check_automatic_disconnection` evaluates the TN (`Z_s * I_a <= U_0`) and TT
+  (`R_A * I_a <= U_L`) conditions of IEC 60364-4-41 for a device current the
+  caller supplies.
+
 ### Internal
 
 - **Documentation deploys queue instead of racing

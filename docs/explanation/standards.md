@@ -50,6 +50,33 @@ installations; its Clause 10 "Earthing systems" sets the earthing requirements
 that EN 50522 details for Europe. The same split applies: `groundinsight`
 supplies `U_E`, `Z_E`, `I_E` and `r`, the assessment is the engineer's.
 
+## Installations up to 1 kV AC — IEC 60364
+
+EN 50522 and IEC 61936-1 cover installations above 1 kV. The solver itself
+has no voltage in it: it is linear in the fault current, and `voltage_level`
+of a bus type is a label. What ties the default workflow to high voltage is
+that the fault current is an *input*. That is right above 1 kV, where the
+neutral treatment and the upstream network set it, and wrong below, where the
+cables and electrodes being studied set it:
+
+- **TN** — the line-to-PE fault current returns through the PE of the feeding
+  cable; `Z_s` is dominated by line and PE conductor.
+- **TT** — it returns through the installation electrode and the transformer
+  electrode; `Z_s` is dominated by `R_A + R_B`.
+- **IT** — the first-fault current is set by the capacitances of the
+  installation to earth, which the model does not hold.
+
+For TN and TT, [`solve_fault_loop`](../api/analysis.md#low-voltage-fault-loop-iec-60364-4-41)
+computes the fault current from `U_0` and the loop the network forms, and
+`check_automatic_disconnection` evaluates the disconnection conditions of
+IEC 60364-4-41 (TN: `Z_s · I_a ≤ U_0`; TT: `R_A · I_a ≤ U_L`) for a device
+current `I_a` the engineer takes from the device characteristic.
+
+**Not implemented**: the disconnection times and device characteristics
+(Table 41.1), the IT system, supplementary bonding (415.2), and the PE sizing
+rules of IEC 60364-5-54 beyond the adiabatic rating of IEC 60949 above. The
+neutral and the healthy line conductors carry no current in the model.
+
 ## IEC 60909-0:2016 — short-circuit currents
 
 **Implemented**: the factors that turn a symmetrical short-circuit current into
@@ -113,3 +140,5 @@ installation.
 7. DIN IEC/TS 60479-1 (VDE V 0140-479-1):2007-05, *Effects of current on
    human beings and livestock — Part 1: General aspects* (IEC/TS 60479-1:2005
    + Corrigendum October 2006).
+8. IEC 60364-4-41:2005 + AMD1:2017, *Low-voltage electrical installations —
+   Part 4-41: Protection for safety — Protection against electric shock*.

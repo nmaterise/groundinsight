@@ -13,6 +13,12 @@ from .decomposition import Cut, CutAnalysis, analyze_cuts
 from .reference import REFERENCE_CASES, ReferenceCase, run_reference_cases
 from .response import BusResponse, bus_response
 from .statistics import classify, summarize
+from .fault_loop import (
+    DisconnectionCheck,
+    FaultLoopResult,
+    check_automatic_disconnection,
+    solve_fault_loop,
+)
 from .inverse_rho import find_max_rho_scaling
 from .inverse_rho_f import (
     evaluate_max_epr_under_k,
@@ -49,6 +55,10 @@ __all__ = [
     "bus_response",
     "classify",
     "summarize",
+    "FaultLoopResult",
+    "DisconnectionCheck",
+    "solve_fault_loop",
+    "check_automatic_disconnection",
     "find_max_rho_scaling",
     "evaluate_max_epr_under_k",
     "find_max_rho_f_scaling",

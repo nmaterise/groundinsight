@@ -320,6 +320,50 @@ Both frames also carry an explicit schema, so a network genuinely without
 branches returns an empty frame that is still selectable and filterable,
 rather than a schema-less `(0, 0)` frame on which `pl.col(...)` raises.
 
+## Low-voltage fault loop (IEC 60364-4-41)
+
+Above 1 kV the earth-fault current is an input of the earthing study. In a
+low-voltage installation it is not: in a TN system the fault current returns
+through the PE conductor of the cable that feeds the fault, in a TT system
+through the two earth electrodes, so the loop impedance `Z_s` is mostly made
+of elements the network models. `solve_fault_loop` therefore takes the supply
+EMF instead of a current:
+
+```python
+import groundinsight as gi
+
+loop = gi.analysis.fault_loop.example_loop()   # 230 V TN-S final circuit
+frame = loop.to_frame()
+print(frame.select(["Z_loop_ohm", "I_F_A", "U_EPR_fault_V"]))
+check = gi.check_automatic_disconnection(loop, i_a=160.0, system="TN")
+print(check.passed)
+```
+
+What it does:
+
+1. Solves the network once with 1 A at `supply_bus` (all other sources are
+   left out), and reads the phase current `p_k` and PE current `s_k` of every
+   branch and the potentials `u` per ampere.
+2. Closes the loop by Kirchhoff's voltage law,
+   $Z_s = Z_\text{src} + R_F + \sum_k p_k (Z_{pp,k}\,p_k + Z_{m,k}\,s_k) + u_S - u_F$
+   (earth-side frame), with $Z_{pp} = Z_\text{red} + Z_m^2/Z_s$ recovered from
+   `phase_impedance_formula`.
+3. Solves again with $I_F = U_0 / Z_s$; `loop.network` holds that solve, so
+   `loop.network.res_buses("pe_fault")` and the other tables work as usual.
+
+Every branch that carries fault current needs `phase_impedance_formula`; a
+missing one raises, because the loop impedance cannot be guessed. The result
+is exact for radial installations and for meshes of one cable construction;
+the test suite checks it against the fully coupled multi-conductor model.
+The existing Thévenin source does not close this loop: on the example above
+it gives an EPR of 203.6 V at the appliance, the closed loop 109.5 V.
+
+`check_automatic_disconnection` evaluates the inequality only — TN:
+`Z_s · I_a ≤ U_0`; TT: `R_A · I_a ≤ U_L` (50 V by default) with `R_A` the EPR
+of the fault bus per ampere. `I_a`, the current that operates the protective
+device within the disconnection time of IEC 60364-4-41 Table 41.1, comes from
+the device characteristic. IT systems are not covered.
+
 ## API reference
 
 ::: groundinsight.analysis

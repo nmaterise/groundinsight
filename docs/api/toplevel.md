@@ -32,6 +32,7 @@ with a `DeprecationWarning` for at least two releases and six months).
 | Reference cases | `ReferenceCase`, `REFERENCE_CASES`, `run_reference_cases` | [Reference cases](reference.md) |
 | Parameter sweeps | `SweepPoint`, `SweepResult`, `rho_f_points`, `run_sweep` | [Parameter sweeps](sweep.md) |
 | Statistics | `summarize`, `classify` | [Statistics](statistics.md) |
+| Low-voltage fault loop | `solve_fault_loop`, `FaultLoopResult`, `check_automatic_disconnection`, `DisconnectionCheck` | [Analysis](analysis.md#low-voltage-fault-loop-iec-60364-4-41) |
 | Outage studies | `Outage`, `OutageStudyResult`, `outage_context`, `run_outage_study` | [Outage studies](outage.md) |
 | Transient studies | `TransientStudy`, `ResultTransient`, `waveforms` | [Transient simulations](transient.md) |
 | Plots | `plot_bus_voltages`, `plot_branch_currents`, `plot_bus_currents`, `plot_epr_transient`, `plot_branch_current_transient` | [Plotting](plotting.md) |
