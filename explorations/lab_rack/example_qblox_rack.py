@@ -51,7 +51,7 @@ def show(rows, keys=("conductor", "count", "I_per_cable_mA", "V_series_noise_uV"
 
 
 def main():
-    """Run scenarios A to E and print their tables."""
+    """Run scenarios A to F and print their tables."""
     base = rm.RackOptions()
     rack = rm.qblox_rack(base)
     print(f"{len(rack.nodes)} nodes, {len(rack.conductors)} conductors\n")
@@ -90,6 +90,37 @@ def main():
     for label, opt in variants.items():
         _, top, _ = worst_axis(rm.qblox_rack(opt), 50.0)
         print(f"  {label:<30} {top['V_series_noise_uV']:9.3f}  ({top['conductor']})")
+
+    mains_faults(base, "baseline")
+    mains_faults(replace(base, fridge_coax=False), "cryostat signals isolated (PE only)")
+    mains_faults(replace(base, rack_ear_bond_ohm=None), "no rack-ear bond (painted)")
+
+
+MAINS = ("QBX_DC1", "QBX_DC2", "QBX_RF1", "QBX_RF2", "SERVER", "SWITCH")
+I_A = 80.0  # B16 MCB: 5 x In, the top of the instantaneous range of IEC 60898-1 type B
+K_CU = 115.0  # adiabatic k, Cu with PVC insulation (IEC 60364-5-54) -- check the cable's
+
+
+def mains_faults(opt, label):
+    """Scenario F: a line-to-chassis fault in every mains-powered instrument."""
+    import groundinsight as gi
+
+    rack = rm.qblox_rack(opt)
+    print(f"\nF) 230 V line-to-chassis fault, {label}; Ze = {rm.MainsSupply().z_ext_ohm} Ohm:")
+    head = ("fault in", "I_F A", "|Zs| Ohm", "B16 ok", "rack-MET V",
+            "chassis-rack V", "rack-cryo V", "worst shield", "I A", "I2t@0.1s", "limit A2s")
+    print("  " + " | ".join(f"{h:>14}" for h in head))
+    for chassis in MAINS:
+        m = rm.mains_fault(rack, chassis)
+        ok = gi.check_automatic_disconnection(m.loop, i_a=I_A, frequency=50.0).passed
+        name, amps = max(m.shield_a.items(), key=lambda kv: kv[1])
+        cond = next(c for c in rack.conductors if c.name == name)
+        s_eq = rm.RHO_CU / cond.r_per_m * 1e6  # braid as copper of equal resistance, mm2
+        cells = [chassis, f"{m.i_fault_a:.0f}", f"{abs(m.z_loop_ohm):.3f}", str(ok),
+                 f"{m.touch('RACK', 'DB'):.1f}", f"{m.touch(chassis, 'RACK'):.2f}",
+                 f"{m.touch('RACK', 'FRIDGE'):.2f}", name, f"{amps:.1f}",
+                 f"{amps**2 * 0.1:.0f}", f"{(K_CU * s_eq) ** 2:.0f}"]
+        print("  " + " | ".join(f"{c:>14}" for c in cells))
 
 
 if __name__ == "__main__":

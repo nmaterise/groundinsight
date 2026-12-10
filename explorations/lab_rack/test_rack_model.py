@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).parents[2]))  # repository root, for tests._reference_mna
 import rack_model as rm  # noqa: E402  (exploration module, not a package)
 
 F = 50.0
@@ -90,3 +91,39 @@ def test_conductive_injection_matches_groundinsight():
     for c, current in zip(rack.conductors, ours.current, strict=True):
         # package: i_s from_bus -> to_bus; its injection frame is the reverse
         assert abs(current) == pytest.approx(abs(theirs[c.name]), rel=1e-9, abs=1e-12)
+
+
+@pytest.mark.parametrize("chassis", ["QBX_DC1", "SERVER"])
+def test_mains_fault_matches_fully_coupled_model(chassis):
+    # Second method: the oracle of the package's test suite solves line
+    # conductors, PE, shields and electrodes simultaneously with the EMF as
+    # excitation, in the physical frame. Z_pp of the mains cords is rebuilt
+    # from the evaluated tables (Z_red + Z_m^2/Z_s); shields have no line.
+    gi = pytest.importorskip("groundinsight")
+    from tests import _reference_mna as ref
+
+    rack = rm.qblox_rack()
+    supply = rm.MainsSupply()
+    fault = rm.mains_fault(rack, chassis, supply)
+    net = rm.to_groundinsight(rack, [F], supply)
+    gi.create_fault(name="mains_fault", bus=chassis, network=net)
+    gi.create_voltage_source(name="db", bus="DB", voltage={F: supply.u0_v},
+                             source_impedance={F: supply.z_ext_ohm}, network=net)
+    data = ref.reference_network(net, F, "mains_fault")
+
+    def c(table):
+        return complex(table[F].real, table[F].imag)
+
+    for name, br in net.branches.items():
+        if br.phase_impedance is None or not np.isfinite(c(br.phase_impedance)):
+            data["branches"][name]["zpp"] = complex(np.inf, 0)
+        else:
+            zs, zm = c(br.self_impedance), c(br.mutual_impedance)
+            data["branches"][name]["zpp"] = c(br.phase_impedance) + zm * zm / zs
+    sol = ref.solve_coupled(data)
+    assert fault.i_fault_a == pytest.approx(abs(sol["I_F"]), rel=1e-9)
+    for bus in ("RACK", "FRIDGE", chassis):
+        assert fault.u_v[bus] == pytest.approx(sol["u"][bus], rel=1e-9)
+    for name, per_cable in fault.shield_a.items():
+        count = next(x.count for x in rack.conductors if x.name == name)
+        assert per_cable == pytest.approx(abs(sol["I_s"][name]) / count, rel=1e-8, abs=1e-9)

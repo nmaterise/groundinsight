@@ -284,7 +284,8 @@ class RackOptions:
     windfreak_ref_coax: bool = True  # 10 MHz reference from a cluster to each generator
     windfreak_usb_to_server: bool = True
     windfreak_pe: bool = False  # True if a generator's supply ties its chassis to PE
-    fridge: bool = True  # coax to a cryostat earthed at another socket
+    fridge: bool = True  # a cryostat earthed at another socket
+    fridge_coax: bool = True  # False: cryostat signals galvanically isolated
     lines_per_cluster: int = 8  # coax per cluster to the cryostat
     coax_r_per_m: float = 0.03  # braid DC resistance, Ohm/m -- take from the data sheet
     coax_radius_m: float = 0.0013
@@ -354,12 +355,13 @@ def qblox_rack(opt: Optional[RackOptions] = None) -> Rack:
         nodes["FRIDGE"] = Node("FRIDGE", (3.50, 0.50, 2.60))
         nodes["WALL2_PE"] = Node("WALL2_PE", (3.50, 2.50, 0.30))
         top = (0.30, 0.50, 2.10)
-        for name in ("QBX_DC1", "QBX_DC2", "QBX_RF1", "QBX_RF2"):
+        coax_to_fridge = ("QBX_DC1", "QBX_DC2", "QBX_RF1", "QBX_RF2") if opt.fridge_coax else ()
+        for name in coax_to_fridge:
             kind = "DC bias / flux" if "DC" in name else "RF drive"
             cond.append(Conductor(f"{name}_to_fridge", name, "FRIDGE", opt.coax_r_per_m,
                                   opt.coax_radius_m, "coax_shield", via=[(0.30, 0.80, 2.0), top],
                                   count=opt.lines_per_cluster, signal=kind))
-        for k in range(1, 5):
+        for k in range(1, 5 if opt.fridge_coax else 1):
             cond.append(Conductor(f"WF{k}_to_fridge", f"WF{k}", "FRIDGE", opt.coax_r_per_m,
                                   opt.coax_radius_m, "coax_shield", via=[top], signal="pump / LO"))
         cond.append(Conductor("fridge_pe", "FRIDGE", "WALL2_PE", pdu_r, pdu_a, "pe_cord",
@@ -369,28 +371,134 @@ def qblox_rack(opt: Optional[RackOptions] = None) -> Rack:
     return Rack(nodes, cond)
 
 
-def to_groundinsight(rack: Rack, frequencies: Sequence[float]):
+@dataclass
+class MainsSupply:
     """
-    The same conductor graph as a groundinsight network (resistive, no field).
+    The 230 V supply of the rack's sockets, for the mains-fault scenario.
+
+    Every value is a placeholder: take ``z_ext_ohm`` (the external loop
+    impedance Ze at the distribution board) from the network operator or a
+    loop-impedance measurement, and the cable data from the installation.
+    """
+
+    u0_v: float = 230.0
+    z_ext_ohm: complex = 0.25 + 0.10j  # Ze: transformer + supply line + PEN
+    db_pos: Point = (0.30, 6.00, 1.50)  # distribution board, for the feeder length
+    db_earth_ohm: float = 1.0  # earthing at the main earthing terminal
+    feeder_mm2: float = 2.5  # final circuit DB -> sockets, line and PE
+    feeder_length_m: float = 25.0
+    cord_insulation_mm: float = 0.6  # core insulation of the mains cords
+
+
+def _cord_type(rack: Rack, c: Conductor, supply: MainsSupply):
+    """``line_pe_cable_type`` of a mains cord or socket circuit, R incl. contacts."""
+    import groundinsight as gi
+
+    area = math.pi * (1e3 * c.radius_m) ** 2
+    length_km = rack.length(c) / 1e3
+    r_km = rack.resistance(c) / length_km  # PE core and plug contact
+    spacing = 2 * 1e3 * c.radius_m + 2 * supply.cord_insulation_mm
+    return gi.line_pe_cable_type(
+        c.name, area, spacing_mm=spacing, r_line_ohm_per_km=r_km, r_pe_ohm_per_km=r_km)
+
+
+def to_groundinsight(rack: Rack, frequencies: Sequence[float],
+                     supply: Optional[MainsSupply] = None):
+    """
+    The same conductor graph as a groundinsight network.
 
     Nodes with an earth shunt become buses with that electrode, the others
-    buses without electrode (``"nan"``). Conductors become branches with
-    ``R`` as self impedance and no coupling. Used to check :func:`solve` on
-    conductive injections with the package solver; the field coupling and
-    the mutual inductances have no counterpart in groundinsight yet.
+    buses without electrode (``"nan"``). Lengths are routed lengths in km.
+
+    Without ``supply`` every conductor is a grounding conductor with its
+    resistance and no phase conductor: the network for checking :func:`solve`
+    on conductive injections. With ``supply`` the PE cords and the socket
+    circuit carry a line conductor as well (:func:`groundinsight.line_pe_cable_type`),
+    and a bus ``DB`` (the distribution board, the supply of
+    :func:`groundinsight.solve_fault_loop`) feeds ``WALL_PE`` over the final
+    circuit. Shields and bonds carry no line conductor. Field coupling and the
+    mutual inductances between ground conductors have no counterpart in
+    groundinsight yet.
     """
     import groundinsight as gi
 
     net = gi.create_network(name="rack", frequencies=list(frequencies))
-    for node in rack.nodes.values():
-        formula = "nan" if node.earth_ohm is None else f"{complex(node.earth_ohm).real!r} + 0*rho"
-        gi.create_bus(name=node.name, network=net, type=gi.BusType(
-            name=node.name, system_type="lab", voltage_level=0.23, impedance_formula=formula))
+    buses = {n.name: n.earth_ohm for n in rack.nodes.values()}
+    if supply is not None:
+        buses["DB"] = supply.db_earth_ohm
+    for name, earth in buses.items():
+        formula = "nan" if earth is None else f"{complex(earth).real!r} + 0*rho"
+        gi.create_bus(name=name, network=net, type=gi.BusType(
+            name=name, system_type="lab", voltage_level=0.23, impedance_formula=formula))
     for c in rack.conductors:
-        r = rack.resistance(c)
+        length_km = rack.length(c) / 1e3
+        mains = supply is not None and c.kind in ("pe_cord", "building_pe")
+        if mains:
+            btype = _cord_type(rack, c, supply)
+        else:
+            btype = gi.BranchType(
+                name=c.name, grounding_conductor=True, mutual_impedance_formula="0",
+                self_impedance_formula=f"{rack.resistance(c) / length_km!r}*l",
+                phase_impedance_formula="nan")
+        gi.create_branch(name=c.name, from_bus=c.a, to_bus=c.b, length=length_km,
+                         network=net, type=btype)
+    if supply is not None:
+        r_cu, radius = cu(supply.feeder_mm2)
+        feeder = Conductor("feeder", "DB", "WALL_PE", r_cu, radius, "building_pe")
+        area = supply.feeder_mm2
+        spacing = 2 * 1e3 * radius + 2 * supply.cord_insulation_mm
         gi.create_branch(
-            name=c.name, from_bus=c.a, to_bus=c.b, length=1.0, network=net,
-            type=gi.BranchType(name=c.name, grounding_conductor=True,
-                               self_impedance_formula=f"{r!r}*l", mutual_impedance_formula="0"),
-        )
+            name="feeder", from_bus="DB", to_bus="WALL_PE",
+            length=supply.feeder_length_m / 1e3, network=net,
+            type=gi.line_pe_cable_type(feeder.name, area, spacing_mm=spacing))
     return net
+
+
+@dataclass
+class MainsFault:
+    """Line-to-chassis fault in one instrument, with the voltages a person meets."""
+
+    chassis: str
+    i_fault_a: float
+    z_loop_ohm: complex
+    u_v: Dict[str, complex]  # physical potentials against remote earth
+    shield_a: Dict[str, float]  # current per cable in every shield, A
+    loop: object  # groundinsight FaultLoopResult
+
+    def touch(self, a: str, b: str) -> float:
+        """Prospective touch voltage between two exposed parts ``a`` and ``b``, V."""
+        return abs(self.u_v[a] - self.u_v[b])
+
+
+def mains_fault(rack: Rack, chassis: str, supply: Optional[MainsSupply] = None,
+                frequency: float = 50.0) -> MainsFault:
+    """
+    Solve a bolted line-to-PE fault inside the instrument at ``chassis``.
+
+    The fault current follows from ``U0`` and the loop through the instrument
+    cord, PDU cord, socket circuit and ``Ze`` (``groundinsight.solve_fault_loop``);
+    it returns over the PE cords, the rack bonds, the signal shields and the
+    building earth in parallel.
+    """
+    import warnings
+
+    import groundinsight as gi
+
+    supply = supply or MainsSupply()
+    net = to_groundinsight(rack, [frequency], supply)
+    gi.create_fault(name="mains_fault", bus=chassis, network=net)
+    with warnings.catch_warnings():
+        # floating chassis buses: Z_E of the fault side is defined, but the
+        # package reports buses without electrode -- not the subject here
+        warnings.simplefilter("ignore", gi.ModelAssumptionWarning)
+        loop = gi.solve_fault_loop(net, "mains_fault", "DB", u0=supply.u0_v,
+                                   z_src=supply.z_ext_ohm)
+    res = loop.result
+    u = {b.name: -complex(b.uepr_freq[frequency].real, b.uepr_freq[frequency].imag)
+         for b in res.buses}
+    counts = {c.name: c.count for c in rack.conductors}
+    shields = {c.name for c in rack.conductors if "shield" in c.kind}
+    shield_a = {b.name: abs(complex(b.i_s_freq[frequency].real, b.i_s_freq[frequency].imag))
+                / counts[b.name] for b in res.branches if b.name in shields}
+    return MainsFault(chassis, abs(loop.i_fault[frequency]), loop.z_loop[frequency],
+                      u, shield_a, loop)

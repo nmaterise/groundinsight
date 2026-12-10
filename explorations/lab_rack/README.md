@@ -60,7 +60,7 @@ documentation or a measurement, not from this table. That covers whether its
 connector grounds are bonded to the chassis, whether its supply is earthed,
 and which connectors the wiring actually uses.
 
-## Checks (`test_rack_model.py`, 5 tests)
+## Checks (`test_rack_model.py`, 7 tests)
 
 | Check | Second method | Agreement |
 |---|---|---|
@@ -69,6 +69,7 @@ and which connectors the wiring actually uses.
 | Loop near a long wire | `Φ = μ0 I h ln((d+s)/d) / 2π` | 1e-6 |
 | Loop inductance from `L_p` | Grover's square-loop formula | within 3 % |
 | Conductive injection, resistive | groundinsight `run_fault` on the same graph (`to_groundinsight`) | 1e-9 |
+| 230 V mains fault (`mains_fault`, fault in `QBX_DC1` and in `SERVER`) | fully coupled oracle `tests/_reference_mna.solve_coupled`: line, PE, shields and electrodes solved together, EMF as excitation | 1e-9 in `I_F`, potentials and every shield current |
 
 ## Results with the placeholder inputs
 
@@ -95,6 +96,56 @@ field, 0.03 Ω/m coax braid:
 These numbers rank wiring choices; they are not predictions for a specific
 lab until the stray field is measured and the cable data replaced.
 
+## Mains fault in an instrument (scenario F)
+
+`mains_fault(rack, chassis)` solves a bolted 230 V line-to-chassis fault with
+`groundinsight.solve_fault_loop`. The fault current follows from `U0` and the
+loop through the external loop impedance `Ze`, the socket circuit, the PDU cord
+and the instrument cord. It returns in parallel over the PE cords, the rack
+bonds, the signal shields and the building earth. In the export
+(`to_groundinsight(..., supply=MainsSupply())`) every mains cord and the socket
+circuit carry a line conductor (`line_pe_cable_type`, contact resistance in
+both cores). A bus `DB` (the distribution board with the main earthing
+terminal, MET) feeds the wall socket over 25 m of 2.5 mm² cable. Shields and
+bonds carry no line conductor. Lengths are routed lengths in km.
+
+Placeholders: `Ze` = 0.25 + 0.10j Ω, MET electrode 1 Ω, building electrode at
+the socket 2 Ω, cord core insulation 0.6 mm, nominal (not IEC 60228 maximum)
+resistances. The protective device is assumed to be a B16 MCB with
+`I_a` = 80 A (5 × In, the top of the type-B instantaneous range). Results:
+
+| | baseline | cryostat signals isolated (PE only) | no rack-ear bond |
+|---|---|---|---|
+| fault current | 334–344 A | 331–339 A | 330–344 A |
+| loop impedance `Z_s` | 0.67–0.69 Ω | 0.68–0.70 Ω | 0.67–0.70 Ω |
+| B16 disconnects (`Z_s·I_a ≤ U0`) | yes, every instrument | yes | yes |
+| rack ↔ MET (prospective touch voltage) | 62–63 V | 64–65 V | 61–63 V |
+| faulted chassis ↔ rack | 1.2–5.8 V | 1.6–5.7 V | 1.7–9.0 V |
+| rack ↔ cryostat frame | 0.3–0.8 V | **9.7–9.9 V** | 0.1–0.8 V |
+| largest shield current | 128 A (sync coax at `QBX_DC2`) | 165 A | 142 A |
+
+What this says, with the placeholders:
+
+- **The breaker, not the bonding, is what protects.** The rack rises about
+  62 V above the main earthing terminal, above the 50 V conventional limit, so
+  safety relies on automatic disconnection. With 340 A against an 80 A
+  instantaneous threshold, a B16 trips well within 0.4 s. A slower device
+  (fuse, C or D curve, an RCD-less PDU breaker of higher rating) or a higher
+  `Ze` must be checked with the real values.
+- **Signal shields carry a large share of the fault current.** The roughly
+  1 m of 10 MHz/sync coax between clusters has lower resistance than a
+  cluster's 1 mm² cord PE plus plug contact. So up to 128 A (165 A with the
+  cryostat isolated) flows in one braid. Treating the braid as copper of equal
+  resistance (0.57 mm²) and taking k = 115 (Cu/PVC; the cable's own insulation
+  may differ), the adiabatic limit is (k·S)² ≈ 4300 A²s. At 0.1 s the braid sees
+  1650 A²s (2700 A²s isolated), which is inside the limit. A device that
+  takes 0.4 s would exceed it for the isolated case. The USB shields
+  (0.17 mm² equivalent, limit about 390 A²s) see up to 160 A²s for a server fault.
+- **The cryostat coax bond the cryostat to the rack.** With them, rack and
+  cryostat stay within 1 V of each other during the fault. With the signals
+  isolated, a person touching both meets about 10 V. That is below 50 V, but
+  it shows that isolation transfers the bonding job to the building PE.
+
 ## Mapping onto groundinsight, and what is missing
 
 | Rack concept | groundinsight today | Gap |
@@ -106,7 +157,7 @@ lab until the stray field is measured and the cable data replaced.
 | Field-induced EMF in a branch | none | **new excitation** |
 | Mutual inductance between ground conductors | none (only phase → shield via `Z_m`) | **coupled branches** |
 | Capacitive paths (Y capacitors, adapters, UTP) | none in the stationary solver | shunt/series capacitance |
-| Mains fault inside an instrument (230 V) | fault current must be prescribed | the `feature/lv-fault-loop` branch adds `solve_fault_loop` |
+| Mains fault inside an instrument (230 V) | `solve_fault_loop` + `line_pe_cable_type` (this branch is rebased on `feature/lv-fault-loop`) | none for 50 Hz |
 
 ### Proposed package changes, in order of value
 
