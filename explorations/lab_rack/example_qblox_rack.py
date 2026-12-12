@@ -6,6 +6,7 @@ Scenarios for the rack of the exploration, printed as tables.
 Run from the repository root:
 
     poetry run python explorations/lab_rack/example_qblox_rack.py
+    poetry run python explorations/lab_rack/example_qblox_rack.py --figures DIR
 
 Every input is a placeholder (field strengths, cable data, routes); the
 output shows how the model ranks loops and wiring choices, not measured
@@ -123,5 +124,37 @@ def mains_faults(opt, label):
         print("  " + " | ".join(f"{c:>14}" for c in cells))
 
 
+def save_figures(directory: str) -> None:
+    """Write the wiring diagram and the 3D layouts as PNG files to ``directory``."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    out = Path(directory)
+    out.mkdir(parents=True, exist_ok=True)
+    rack = rm.qblox_rack()
+    supply = rm.MainsSupply()
+    fault = rm.mains_fault(rack, "QBX_DC1", supply)
+    field = rm.UniformField((0, B_RMS, 0))
+    figures = {
+        "circuit_resistances.png": lambda: rack.draw_grounding_circuit(supply=supply),
+        "circuit_mains_fault_QBX_DC1.png": lambda: rack.draw_grounding_circuit(
+            currents=fault.currents(), supply=supply),
+        "layout_room.png": lambda: rack.draw_lab_layout(
+            supply=supply, fields=[field, rm.LineCurrent((0.0, 1.5, 0.1), (1, 0, 0), 1.0)]),
+        "layout_rack_field_currents.png": lambda: rack.draw_lab_layout(
+            region="rack", currents=rm.solve(rack, 50.0, [field]).currents()),
+    }
+    for name, draw in figures.items():
+        ax = draw()
+        ax.figure.savefig(out / name, dpi=120, bbox_inches="tight")
+        plt.close(ax.figure)
+        print(f"wrote {out / name}")
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--figures":
+        save_figures(sys.argv[2])
+    else:
+        main()

@@ -80,10 +80,10 @@ field, 0.03 Ω/m coax braid:
   building PE → cryostat socket → cryostat → coax shields → rack (about 7 m²).
   At 50 Hz, with the field along its worst axis, the loop carries 17.8 mA in
   the PE cords. The generator coax (single cables, longest unshared run) carry
-  up to 0.9 mA each, about 120 µV series noise. The 8-line cluster bundles
+  up to 0.9 mA each, about 121 µV series noise. The 8-line cluster bundles
   share their part of the current.
-- **Removing the cryostat connection** cuts the worst coax noise from 120 µV
-  to 32 µV (then on a generator USB shield). USB isolators, STP versus UTP
+- **Removing the cryostat connection** cuts the worst coax noise from 121 µV
+  to 29 µV (then on a generator USB shield). USB isolators, STP versus UTP
   Ethernet and the rack-ear bond barely change it (±10 %), because they only
   rearrange small loops inside the rack.
 - **Above about 1 kHz the loop is inductive.** The current per cable becomes
@@ -116,13 +116,13 @@ resistances. The protective device is assumed to be a B16 MCB with
 
 | | baseline | cryostat signals isolated (PE only) | no rack-ear bond |
 |---|---|---|---|
-| fault current | 334–344 A | 331–339 A | 330–344 A |
+| fault current | 334–344 A | 330–339 A | 329–344 A |
 | loop impedance `Z_s` | 0.67–0.69 Ω | 0.68–0.70 Ω | 0.67–0.70 Ω |
 | B16 disconnects (`Z_s·I_a ≤ U0`) | yes, every instrument | yes | yes |
-| rack ↔ MET (prospective touch voltage) | 62–63 V | 64–65 V | 61–63 V |
-| faulted chassis ↔ rack | 1.2–5.8 V | 1.6–5.7 V | 1.7–9.0 V |
-| rack ↔ cryostat frame | 0.3–0.8 V | **9.7–9.9 V** | 0.1–0.8 V |
-| largest shield current | 128 A (sync coax at `QBX_DC2`) | 165 A | 142 A |
+| rack ↔ MET (prospective touch voltage) | 62–63 V | 63.5–65 V | 61–63 V |
+| faulted chassis ↔ rack | 1.2–5.9 V | 1.6–5.8 V | 1.8–9.2 V |
+| rack ↔ cryostat frame | 0.3–0.8 V | **9.6–9.9 V** | 0.1–0.9 V |
+| largest shield current | 129 A (sync coax at `QBX_DC2`) | 166 A | 143 A |
 
 What this says, with the placeholders:
 
@@ -134,17 +134,52 @@ What this says, with the placeholders:
   `Ze` must be checked with the real values.
 - **Signal shields carry a large share of the fault current.** The roughly
   1 m of 10 MHz/sync coax between clusters has lower resistance than a
-  cluster's 1 mm² cord PE plus plug contact. So up to 128 A (165 A with the
+  cluster's 1 mm² cord PE plus plug contact. So up to 129 A (166 A with the
   cryostat isolated) flows in one braid. Treating the braid as copper of equal
   resistance (0.57 mm²) and taking k = 115 (Cu/PVC; the cable's own insulation
   may differ), the adiabatic limit is (k·S)² ≈ 4300 A²s. At 0.1 s the braid sees
-  1650 A²s (2700 A²s isolated), which is inside the limit. A device that
+  1660 A²s (2770 A²s isolated), which is inside the limit. A device that
   takes 0.4 s would exceed it for the isolated case. The USB shields
-  (0.17 mm² equivalent, limit about 390 A²s) see up to 160 A²s for a server fault.
+  (0.17 mm² equivalent, limit about 390 A²s) see up to 165 A²s for a server fault.
 - **The cryostat coax bond the cryostat to the rack.** With them, rack and
   cryostat stay within 1 V of each other during the fault. With the signals
   isolated, a person touching both meets about 10 V. That is below 50 V, but
   it shows that isolation transfers the bonding job to the building PE.
+
+## Drawings
+
+`Rack.draw_grounding_circuit()` draws the network as a wiring diagram. It has
+columns for building, rack, instruments, generators and cryostat, and within a
+column the nodes follow their height in the rack. Conductors are coloured by
+kind and labelled with their resistance, earth electrodes carry their
+resistance, and with `supply=MainsSupply()` the distribution board, the 230 V
+source with `Ze` and the feeder are drawn too. Pass `currents=` (from
+`Solution.currents()` or `MainsFault.currents()`) to colour and label the
+conductors by current instead.
+
+`Rack.draw_lab_layout()` draws the room in 3D: the cabinet as a wireframe,
+instrument bodies and the cryostat as boxes, and every conductor along the
+polyline the field calculation integrates over. `region="rack"` zooms on the
+cabinet. `fields=` draws the field sources, and `currents=` colours the
+routes by current.
+
+```python
+import rack_model as rm
+
+rack = rm.qblox_rack()
+supply = rm.MainsSupply()
+fault = rm.mains_fault(rack, "QBX_DC1", supply)
+rack.draw_grounding_circuit(currents=fault.currents(), supply=supply)
+rack.draw_lab_layout(region="rack",
+                     currents=rm.solve(rack, 50.0, [rm.UniformField((0, 1e-6, 0))]).currents())
+```
+
+Box sizes (rack units per instrument) are drawing placeholders. The zoomed view
+showed that the first version routed the rack-ear bonds diagonally through the
+cabinet and the cords diagonally to a single PDU point. Both now follow the
+frame and the PDU's PE bar. The numbers in this README are from the corrected
+routes; the changes were within about 10 %, apart from the
+line-current case, where the rack–PDU strap current rose from 0.9 mA to 1.6 mA.
 
 ## Mapping onto groundinsight, and what is missing
 

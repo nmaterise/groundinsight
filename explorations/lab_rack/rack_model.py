@@ -61,6 +61,20 @@ class Node:
     name: str
     pos: Point
     earth_ohm: Optional[complex] = None  # shunt to remote earth, if any
+    group: str = "other"  # building | rack | instrument | generator | cryostat (drawing only)
+    box: Optional[Tuple[Point, Point]] = None  # body for the 3D drawing: min and max corner
+
+
+#: Drawing style per conductor kind: colour, line style, base width, legend label.
+KIND_STYLE = {
+    "pe_cord": ("#3a9d23", "-", 1.6, "PE core of a mains cord"),
+    "building_pe": ("#3a9d23", "--", 2.0, "building PE / socket circuit"),
+    "bond": ("#6b6b6b", "-", 2.4, "bond (rack ears, strap)"),
+    "coax_shield": ("#1f5fbf", "-", 1.2, "coax shield"),
+    "usb_shield": ("#8a3fbf", "-", 1.2, "USB shield"),
+    "stp_shield": ("#e08a00", "-", 1.2, "STP Ethernet shield"),
+}
+GROUP_ORDER = ("building", "rack", "instrument", "generator", "cryostat", "other")
 
 
 @dataclass
@@ -130,6 +144,75 @@ class Rack:
     def resistance(self, c: Conductor) -> float:
         """Resistance of ``c`` (bundle in parallel) including contacts, in Ohm."""
         return (c.r_per_m * self.length(c) + c.r_contact_ohm) / c.count
+
+    def draw_grounding_circuit(self, ax=None, currents: Optional[Dict[str, float]] = None,
+                               supply: Optional[MainsSupply] = None, labels: bool = True):
+        """
+        Draw the grounding network as a schematic (wiring diagram).
+
+        Nodes are placed in columns by ``Node.group`` (building, rack,
+        instruments, generators, cryostat) and, within a column, top to bottom
+        by their height in the room, so the diagram reads like the rack.
+        Conductors are coloured by kind; a bundle is labelled ``n x``. Nodes
+        with an earth shunt get an earth symbol with its resistance.
+
+        Parameters
+        ----------
+        ax : matplotlib.axes.Axes, optional
+            Axes to draw into; a new figure is made without one.
+        currents : dict of str to float, optional
+            Current per conductor in A (bundle total), e.g. from
+            :meth:`Solution.currents` or :meth:`MainsFault.currents`. Given,
+            line widths and colours show the current and the labels give it
+            per cable; otherwise the labels give the resistance.
+        supply : MainsSupply, optional
+            Draw the distribution board ``DB`` with the 230 V source and
+            ``Ze``, and the feeder to the wall socket; cords then carry L+PE.
+        labels : bool, optional
+            Label every conductor. Defaults to ``True``.
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+        """
+        return _draw_circuit(self, ax, currents, supply, labels)
+
+    def draw_lab_layout(self, ax=None, currents: Optional[Dict[str, float]] = None,
+                        fields: Sequence = (), supply: Optional[MainsSupply] = None,
+                        elev: float = 22.0, azim: float = -58.0, region: str = "room"):
+        """
+        Draw the room in 3D: rack, instrument bodies, cryostat, cable routes.
+
+        Every conductor is drawn along its routed polyline (node, ``via``
+        points, node), so the loops the model integrates the field over are
+        the loops on screen. Bundles are drawn thicker.
+
+        Parameters
+        ----------
+        ax : mpl_toolkits.mplot3d.Axes3D, optional
+            3D axes to draw into; a new figure is made without one.
+        currents : dict of str to float, optional
+            Current per conductor in A; given, conductors are coloured by it
+            on a logarithmic scale instead of by kind.
+        fields : sequence, optional
+            ``UniformField`` (drawn as an arrow) and ``LineCurrent`` (drawn
+            as a red dash-dot line through the room) sources.
+        supply : MainsSupply, optional
+            Draw the distribution board and the feeder to the wall socket.
+        elev, azim : float, optional
+            View angles in degrees.
+        region : {'room', 'rack'}, optional
+            ``'room'`` (default) shows everything; ``'rack'`` zooms on the
+            cabinet, draws cables that leave it up to its boundary and labels
+            the nodes on leaders beside it.
+
+        Returns
+        -------
+        mpl_toolkits.mplot3d.Axes3D
+        """
+        if region not in ("room", "rack"):
+            raise ValueError(f"region must be 'room' or 'rack', got {region!r}.")
+        return _draw_layout(self, ax, currents, fields, supply, elev, azim, region)
 
 
 # --- partial inductances ----------------------------------------------------
@@ -208,6 +291,10 @@ class Solution:
     u: np.ndarray  # node potentials, V (gauge-dependent under a field)
     current: np.ndarray  # branch currents a -> b, A (bundle total)
     rack: Rack
+
+    def currents(self) -> Dict[str, float]:
+        """``|I|`` per conductor in A (bundle total), for the drawings."""
+        return {c.name: float(abs(i)) for c, i in zip(self.rack.conductors, self.current, strict=True)}
 
     def table(self) -> List[dict]:
         """One row per conductor: current per cable and series noise voltage."""
@@ -308,29 +395,39 @@ def qblox_rack(opt: Optional[RackOptions] = None) -> Rack:
     bpe_r, bpe_a = cu(2.5)
     rear = 0.85
     nodes = {
-        "RACK": Node("RACK", (0.30, 0.95, 0.10)),
-        "PDU_PE": Node("PDU_PE", (0.55, 0.95, 1.00)),
-        "WALL_PE": Node("WALL_PE", (0.30, 2.50, 0.30), earth_ohm=opt.building_earth_ohm),
+        "RACK": Node("RACK", (0.30, 0.95, 0.10), group="rack"),
+        "PDU_PE": Node("PDU_PE", (0.55, 0.95, 1.00), group="rack"),
+        "WALL_PE": Node("WALL_PE", (0.30, 2.50, 0.30), earth_ohm=opt.building_earth_ohm,
+                        group="building"),
     }
     rack_units = {
         "QBX_DC1": 4, "QBX_DC2": 8, "QBX_RF1": 12, "QBX_RF2": 16,
         "SERVER": 30, "SWITCH": 40,
     }
+    # body heights in rack units, for the drawing only -- placeholders
+    height_u = {"QBX_DC1": 2, "QBX_DC2": 2, "QBX_RF1": 2, "QBX_RF2": 2, "SERVER": 2, "SWITCH": 1}
     for name, unit in rack_units.items():
-        nodes[name] = Node(name, (0.30, rear, unit * U))
+        z0 = unit * U - height_u[name] * U / 2
+        nodes[name] = Node(name, (0.30, rear, unit * U), group="instrument",
+                           box=((0.06, 0.05, z0), (0.54, rear, z0 + height_u[name] * U)))
     for k in range(4):
-        nodes[f"WF{k + 1}"] = Node(f"WF{k + 1}", (0.10 + 0.13 * k, 0.40, 22 * U))
+        x = 0.10 + 0.13 * k
+        nodes[f"WF{k + 1}"] = Node(f"WF{k + 1}", (x, 0.40, 22 * U), group="generator",
+                                   box=((x - 0.05, 0.30, 22 * U - 0.02), (x + 0.05, 0.45, 22 * U + 0.02)))
     cond: List[Conductor] = [
         Conductor("pdu_cord_pe", "PDU_PE", "WALL_PE", pdu_r, pdu_a, "pe_cord",
                   via=[(0.55, 1.20, 0.05), (0.30, 2.40, 0.05)]),
         Conductor("pdu_rack_bond", "PDU_PE", "RACK", bond_r, bond_a, "bond"),
     ]
     for name in rack_units:
+        z = nodes[name].pos[2]
+        # cord to the PDU outlet at the same height, then along the PDU's PE bar
         cond.append(Conductor(f"{name}_pe", name, "PDU_PE", pe_r, pe_a, "pe_cord",
-                              via=[(0.50, 0.95, nodes[name].pos[2])], r_contact_ohm=0.01))
+                              via=[(0.50, 0.95, z), (0.55, 0.95, z)], r_contact_ohm=0.01))
         if opt.rack_ear_bond_ohm is not None:
+            # ear screw on the front rail, down the rail, along the frame to the stud
             cond.append(Conductor(f"{name}_ears", name, "RACK", 0.0, 0.002, "bond",
-                                  via=[(0.02, 0.05, nodes[name].pos[2])],
+                                  via=[(0.02, 0.05, z), (0.02, 0.05, 0.10), (0.02, 0.95, 0.10)],
                                   r_contact_ohm=opt.rack_ear_bond_ohm))
     if opt.ethernet == "stp":
         for name in ("QBX_DC1", "QBX_DC2", "QBX_RF1", "QBX_RF2", "SERVER"):
@@ -352,8 +449,9 @@ def qblox_rack(opt: Optional[RackOptions] = None) -> Rack:
                               opt.coax_radius_m, "coax_shield", via=[(0.45, 0.90, 10 * U)],
                               signal="ref / sync"))
     if opt.fridge:
-        nodes["FRIDGE"] = Node("FRIDGE", (3.50, 0.50, 2.60))
-        nodes["WALL2_PE"] = Node("WALL2_PE", (3.50, 2.50, 0.30))
+        nodes["FRIDGE"] = Node("FRIDGE", (3.50, 0.50, 2.60), group="cryostat",
+                               box=((3.10, 0.10, 0.0), (3.90, 0.90, 2.60)))
+        nodes["WALL2_PE"] = Node("WALL2_PE", (3.50, 2.50, 0.30), group="building")
         top = (0.30, 0.50, 2.10)
         coax_to_fridge = ("QBX_DC1", "QBX_DC2", "QBX_RF1", "QBX_RF2") if opt.fridge_coax else ()
         for name in coax_to_fridge:
@@ -469,6 +567,14 @@ class MainsFault:
         """Prospective touch voltage between two exposed parts ``a`` and ``b``, V."""
         return abs(self.u_v[a] - self.u_v[b])
 
+    def currents(self, frequency: float = 50.0) -> Dict[str, float]:
+        """``|I|`` in every grounding conductor (bundle total) and the feeder, A."""
+        out = {}
+        for b in self.loop.result.branches:
+            value = b.i_s_freq[frequency]
+            out[b.name] = abs(complex(value.real, value.imag))
+        return out
+
 
 def mains_fault(rack: Rack, chassis: str, supply: Optional[MainsSupply] = None,
                 frequency: float = 50.0) -> MainsFault:
@@ -502,3 +608,287 @@ def mains_fault(rack: Rack, chassis: str, supply: Optional[MainsSupply] = None,
                 / counts[b.name] for b in res.branches if b.name in shields}
     return MainsFault(chassis, abs(loop.i_fault[frequency]), loop.z_loop[frequency],
                       u, shield_a, loop)
+
+
+# --- drawings -------------------------------------------------------------------
+
+
+def _new_axes(ax, projection=None, size=(12, 8)):
+    """``ax``, or the axes of a new figure."""
+    if ax is not None:
+        return ax
+    import matplotlib.pyplot as plt
+
+    fig = plt.figure(figsize=size)
+    return fig.add_subplot(111, projection=projection)
+
+
+def _current_scale(currents: Dict[str, float]):
+    """A logarithmic colour normalisation over the non-zero currents."""
+    from matplotlib.colors import LogNorm
+
+    positive = [v for v in currents.values() if v > 0]
+    top = max(positive) if positive else 1.0
+    return LogNorm(vmin=max(min(positive, default=top * 1e-6), top * 1e-6), vmax=top)
+
+
+def _schematic_positions(rack: Rack, supply) -> Dict[str, Tuple[float, float]]:
+    """Column per group, rows by height in the room (top of the rack on top)."""
+    groups: Dict[str, List[Node]] = {}
+    nodes = list(rack.nodes.values())
+    if supply is not None:
+        nodes.append(Node("DB", supply.db_pos, supply.db_earth_ohm, group="building"))
+    for node in nodes:
+        groups.setdefault(node.group if node.group in GROUP_ORDER else "other", []).append(node)
+    used = [g for g in GROUP_ORDER if g in groups]
+    pos = {}
+    for col, g in enumerate(used):
+        members = sorted(groups[g], key=lambda n: (-n.pos[2], n.pos[0], n.name))
+        for row, node in enumerate(members):
+            y = 0.5 if len(members) == 1 else 1.0 - row / (len(members) - 1)
+            pos[node.name] = (col * 3.0, y * max(len(members) - 1, 1) * 1.2)
+    # the cryostat above everything: its bundles then do not cross the
+    # generator column on their way from the instruments
+    top = max(y for _, y in pos.values())
+    for node in groups.get("cryostat", []):
+        pos[node.name] = (pos[node.name][0], top + 1.2)
+    return pos
+
+
+def _earth_symbol(ax, x, y, label):
+    """An earth-electrode symbol left of the node at ``(x, y)``, with its resistance."""
+    xe = x - 1.0
+    ax.plot([x - 0.5, xe, xe], [y, y, y - 0.3], color="k", lw=1.0, zorder=2)
+    for k, half in enumerate((0.16, 0.10, 0.04)):
+        yy = y - 0.3 - 0.06 * k
+        ax.plot([xe - half, xe + half], [yy, yy], color="k", lw=1.2, zorder=2)
+    ax.text(xe - 0.22, y - 0.12, label, fontsize=7, ha="right", va="center")
+
+
+def _edge(ax, p, q, rad, color, ls, lw, label, alpha=1.0, t=0.5):
+    """One curved conductor with its label at the curve parameter ``t``."""
+    from matplotlib.patches import FancyArrowPatch
+
+    ax.add_patch(FancyArrowPatch(
+        p, q, arrowstyle="-", connectionstyle=f"arc3,rad={rad}", color=color,
+        linestyle=ls, linewidth=lw, alpha=alpha, zorder=1, shrinkA=14, shrinkB=14))
+    if label:
+        # control point of matplotlib's arc3 and the quadratic Bezier at t
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        cx = (p[0] + q[0]) / 2 + rad * dy
+        cy = (p[1] + q[1]) / 2 - rad * dx
+        mx = (1 - t) ** 2 * p[0] + 2 * t * (1 - t) * cx + t**2 * q[0]
+        my = (1 - t) ** 2 * p[1] + 2 * t * (1 - t) * cy + t**2 * q[1]
+        ax.text(mx, my, label, fontsize=6, ha="center", va="center", color=color,
+                bbox={"boxstyle": "round,pad=0.1", "fc": "white", "ec": "none", "alpha": 0.8})
+
+
+def _edge_label(rack, c, currents, supply):
+    """Resistance or current label of one conductor."""
+    bundle = f"{c.count}x " if c.count > 1 else ""
+    if currents is not None:
+        amps = currents.get(c.name, 0.0) / c.count
+        text = f"{amps:.3g} A" if amps >= 1 else f"{1e3 * amps:.3g} mA"
+        return f"{bundle}{text}"
+    line = "L+" if supply is not None and c.kind in ("pe_cord", "building_pe") else ""
+    return f"{bundle}{line}{1e3 * rack.resistance(c) * c.count:.0f} m\u03a9"
+
+
+def _draw_circuit(rack: Rack, ax, currents, supply, labels):
+    """Implementation of :meth:`Rack.draw_grounding_circuit`."""
+    import matplotlib.cm as cm
+    from matplotlib.lines import Line2D
+
+    ax = _new_axes(ax, size=(14, 9))
+    pos = _schematic_positions(rack, supply)
+    norm = _current_scale(currents) if currents else None
+    pairs: Dict[Tuple[str, str], int] = {}
+    for n_edge, c in enumerate(rack.conductors):
+        key = tuple(sorted((c.a, c.b)))
+        k = pairs.get(key, 0)
+        pairs[key] = k + 1
+        p, q = pos[c.a], pos[c.b]
+        same_column = abs(p[0] - q[0]) < 1e-9
+        rad = (0.35 if same_column else 0.08) + 0.18 * k
+        color, ls, lw, _ = KIND_STYLE.get(c.kind, ("k", "-", 1.0, c.kind))
+        if norm is not None:
+            amps = currents.get(c.name, 0.0)
+            color = cm.viridis(norm(max(amps, norm.vmin)))
+            lw = 0.6 + 3.0 * float(norm(max(amps, norm.vmin)))
+        label = _edge_label(rack, c, currents, supply) if labels else ""
+        _edge(ax, p, q, rad, color, ls, lw * (1 + 0.15 * (c.count - 1) ** 0.5), label,
+              t=(0.5, 0.35, 0.65)[n_edge % 3])
+    if supply is not None:
+        color, ls, lw, _ = KIND_STYLE["building_pe"]
+        feeder_label = f"feeder L+PE {supply.feeder_length_m:g} m"
+        if currents is not None and "feeder" in currents:
+            feeder_label = f"feeder PE {currents['feeder']:.3g} A"
+        _edge(ax, pos["DB"], pos["WALL_PE"], 0.1, color, ls, lw, feeder_label if labels else "")
+        from matplotlib.patches import Circle
+
+        x, y = pos["DB"]
+        ax.add_patch(Circle((x, y + 0.75), 0.22, fill=False, lw=1.2))
+        ax.text(x, y + 0.75, "~", ha="center", va="center", fontsize=12)
+        ax.plot([x, x], [y + 0.53, y + 0.2], color="k", lw=1.0)
+        ax.text(x + 0.35, y + 0.75, f"U0 = {supply.u0_v:g} V\nZe = {supply.z_ext_ohm:.3g} \u03a9",
+                ha="left", va="center", fontsize=7)
+    earth = dict((n.name, n.earth_ohm) for n in rack.nodes.values())
+    if supply is not None:
+        earth["DB"] = supply.db_earth_ohm
+    for name, (x, y) in pos.items():
+        ax.text(x, y, name, ha="center", va="center", fontsize=8, zorder=3,
+                bbox={"boxstyle": "round,pad=0.3", "fc": "#f4f4f4", "ec": "#333333"})
+        if earth.get(name) is not None:
+            _earth_symbol(ax, x, y, f"{complex(earth[name]).real:g} \u03a9")
+    handles = [Line2D([], [], color=st[0], ls=st[1], lw=st[2], label=st[3])
+               for kind, st in KIND_STYLE.items() if any(c.kind == kind for c in rack.conductors)]
+    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=3,
+              fontsize=7, frameon=False)
+    if norm is not None:
+        sm = cm.ScalarMappable(norm=norm, cmap="viridis")
+        ax.figure.colorbar(sm, ax=ax, shrink=0.6, label="current (bundle total), A")
+    xs = [p[0] for p in pos.values()]
+    ys = [p[1] for p in pos.values()]
+    ax.set_xlim(min(xs) - 1.8, max(xs) + 1.0)
+    ax.set_ylim(min(ys) - 0.8, max(ys) + (1.3 if supply is not None else 0.6))
+    ax.set_aspect("equal")
+    ax.axis("off")
+    ax.set_title("Grounding circuit -- " + (
+        "currents in PE, bonds and shields (per cable)" if currents
+        else "resistances (bundle: per cable)"))
+    return ax
+
+
+def _box_faces(lo: Point, hi: Point):
+    """The six faces of an axis-aligned box."""
+    (x0, y0, z0), (x1, y1, z1) = lo, hi
+    c = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+         (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    idx = [(0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (2, 3, 7, 6), (1, 2, 6, 5), (0, 3, 7, 4)]
+    return [[c[i] for i in face] for face in idx]
+
+
+def _rack_frame(ax, lo=(0.0, 0.0, 0.0), hi=(0.6, 1.0, 2.0)):
+    """Wireframe of the 19-inch cabinet."""
+    (x0, y0, z0), (x1, y1, z1) = lo, hi
+    for xa, ya in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+        ax.plot([xa, xa], [ya, ya], [z0, z1], color="#999999", lw=0.8)
+    for z in (z0, z1):
+        ax.plot([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], [z] * 5, color="#999999", lw=0.8)
+
+
+def _draw_fields(ax, fields, lo, hi):
+    """Uniform fields as an arrow at a corner, line currents as long lines."""
+    for f in fields:
+        if isinstance(f, UniformField):
+            b = np.real(np.asarray(f.b_t, dtype=complex))
+            if np.linalg.norm(b) > 0:
+                d = 0.6 * b / np.linalg.norm(b)
+                ax.quiver(lo[0], lo[1], hi[2], *d, color="crimson", lw=2)
+                ax.text(lo[0], lo[1], hi[2] + 0.15, f"B {1e6 * np.linalg.norm(b):.3g} uT",
+                        color="crimson", fontsize=8)
+        elif isinstance(f, LineCurrent):
+            s = np.asarray(f.direction, dtype=float)
+            s = s / np.linalg.norm(s)
+            span = float(np.linalg.norm(np.asarray(hi) - np.asarray(lo)))
+            p = np.asarray(f.point, dtype=float)
+            ends = np.array([p - span * s, p + span * s])
+            ends = np.clip(ends, lo, hi)
+            ax.plot(*ends.T, color="crimson", ls="-.", lw=1.5)
+            ax.text(*ends[1], f"{abs(f.current_a):.3g} A", color="crimson", fontsize=8)
+
+
+RACK_BOX = ((0.0, 0.0, 0.0), (0.6, 1.0, 2.0))
+
+
+def _inside(p, lo, hi) -> bool:
+    """Whether point ``p`` lies in the box ``lo``..``hi``."""
+    return all(lo[i] - 1e-9 <= p[i] <= hi[i] + 1e-9 for i in range(3))
+
+
+def _staggered_labels(ax, nodes, x_label):
+    """Node labels on leaders at ``x_label``, pushed apart vertically."""
+    placed: List[float] = []
+    for node in sorted(nodes, key=lambda n: n.pos[2]):
+        z = node.pos[2]
+        while any(abs(z - other) < 0.05 for other in placed):
+            z += 0.05
+        placed.append(z)
+        ax.plot([node.pos[0], x_label], [node.pos[1], node.pos[1]], [node.pos[2], z],
+                color="#888888", lw=0.4)
+        ax.text(x_label, node.pos[1], z, f" {node.name}", fontsize=7)
+
+
+def _draw_layout(rack: Rack, ax, currents, fields, supply, elev, azim, region="room"):
+    """Implementation of :meth:`Rack.draw_lab_layout`."""
+    import matplotlib.cm as cm
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+    ax = _new_axes(ax, projection="3d", size=(13, 9))
+    _rack_frame(ax)
+    face = {"instrument": "#4c78a8", "generator": "#f58518", "cryostat": "#b0b0b0"}
+    for node in rack.nodes.values():
+        if node.box is not None:
+            ax.add_collection3d(Poly3DCollection(
+                _box_faces(*node.box), facecolor=face.get(node.group, "#cccccc"),
+                edgecolor="#555555", linewidths=0.3, alpha=0.18))
+    norm = _current_scale(currents) if currents else None
+    zoom = region == "rack"
+    for c in rack.conductors:
+        pts = rack.route(c)
+        if zoom:  # cables that leave the cabinet end at its boundary
+            pts = np.clip(pts, RACK_BOX[0], RACK_BOX[1])
+        color, ls, lw, _ = KIND_STYLE.get(c.kind, ("k", "-", 1.0, c.kind))
+        if norm is not None:
+            color = cm.viridis(norm(max(currents.get(c.name, 0.0), norm.vmin)))
+        ax.plot(*pts.T, color=color, ls=ls, lw=lw * (1 + 0.4 * (c.count - 1) ** 0.5))
+    points = [n.pos for n in rack.nodes.values()]
+    if zoom:
+        inside = [n for n in rack.nodes.values() if _inside(n.pos, *RACK_BOX)]
+        for node in inside:
+            ax.scatter(*node.pos, color="k", s=14, depthshade=False)
+        _staggered_labels(ax, inside, RACK_BOX[1][0] + 0.08)
+        lo, hi = np.array(RACK_BOX[0]), np.array(RACK_BOX[1]) + np.array([0.3, 0.0, 0.1])
+        return _finish_layout(ax, rack, currents, norm, fields, lo, hi, elev, azim,
+                              "Rack: instruments, bonds and cable routes")
+    if supply is not None:
+        db = np.array([supply.db_pos, rack.nodes["WALL_PE"].pos])
+        ax.plot(*db.T, color=KIND_STYLE["building_pe"][0], ls=":", lw=1.5)
+        ax.scatter(*supply.db_pos, color="k", marker="s", s=30)
+        ax.text(*supply.db_pos, "  DB", fontsize=8)
+        points.append(supply.db_pos)
+    for node in rack.nodes.values():
+        marker = "v" if node.earth_ohm is not None else "o"
+        ax.scatter(*node.pos, color="k", s=14, marker=marker, depthshade=False)
+        ax.text(*node.pos, f" {node.name}", fontsize=7)
+    allpts = np.vstack([np.asarray(points)] + [rack.route(c) for c in rack.conductors])
+    lo, hi = allpts.min(axis=0), allpts.max(axis=0)
+    lo[2] = 0.0
+    return _finish_layout(ax, rack, currents, norm, fields, lo, hi, elev, azim,
+                          "Lab layout: rack, instruments, cryostat and cable routes")
+
+
+def _finish_layout(ax, rack, currents, norm, fields, lo, hi, elev, azim, title):
+    """Fields, limits, aspect, view, legend or colour bar, title."""
+    import matplotlib.cm as cm
+    from matplotlib.lines import Line2D
+
+    _draw_fields(ax, fields, lo, hi)
+    ax.set_xlim(lo[0], hi[0])
+    ax.set_ylim(lo[1], hi[1])
+    ax.set_zlim(lo[2], hi[2])
+    ax.set_box_aspect(np.maximum(hi - lo, 0.1))
+    ax.set_xlabel("x (m)")
+    ax.set_ylabel("y (m)")
+    ax.set_zlabel("z (m)")
+    ax.view_init(elev=elev, azim=azim)
+    if norm is not None:
+        sm = cm.ScalarMappable(norm=norm, cmap="viridis")
+        ax.figure.colorbar(sm, ax=ax, shrink=0.55, label="current (bundle total), A")
+    else:
+        handles = [Line2D([], [], color=st[0], ls=st[1], lw=st[2], label=st[3])
+                   for kind, st in KIND_STYLE.items()
+                   if any(c.kind == kind for c in rack.conductors)]
+        ax.legend(handles=handles, loc="upper left", fontsize=7, frameon=False)
+    ax.set_title(title)
+    return ax

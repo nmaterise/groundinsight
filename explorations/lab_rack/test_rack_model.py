@@ -127,3 +127,45 @@ def test_mains_fault_matches_fully_coupled_model(chassis):
     for name, per_cable in fault.shield_a.items():
         count = next(x.count for x in rack.conductors if x.name == name)
         assert per_cable == pytest.approx(abs(sol["I_s"][name]) / count, rel=1e-8, abs=1e-9)
+
+
+def test_drawings_show_every_conductor():
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import FancyArrowPatch
+
+    rack = rm.qblox_rack()
+    supply = rm.MainsSupply()
+    try:
+        ax = rack.draw_grounding_circuit()
+        edges = [p for p in ax.patches if isinstance(p, FancyArrowPatch)]
+        assert len(edges) == len(rack.conductors)
+        fault = rm.mains_fault(rack, "QBX_DC1", supply)
+        ax = rack.draw_grounding_circuit(currents=fault.currents(), supply=supply)
+        edges = [p for p in ax.patches if isinstance(p, FancyArrowPatch)]
+        assert len(edges) == len(rack.conductors) + 1  # and the feeder
+        ax = rack.draw_lab_layout(supply=supply, fields=[rm.UniformField((0, 1e-6, 0))])
+        # one polyline per conductor, each through all its route points
+        routes = [line for line in ax.lines if len(line.get_data_3d()[0]) >= 2]
+        assert len(routes) >= len(rack.conductors)
+        ax = rack.draw_lab_layout(region="rack")
+        lo, hi = np.array(rm.RACK_BOX[0]), np.array(rm.RACK_BOX[1])
+        for line in ax.lines[: len(rack.conductors)]:
+            pts = np.array(line.get_data_3d()).T
+            assert np.all(pts >= lo - 1e-9) and np.all(pts <= hi + 1e-9)
+        with pytest.raises(ValueError, match="region"):
+            rack.draw_lab_layout(region="lab")
+    finally:
+        plt.close("all")
+
+
+def test_routes_follow_the_frame():
+    # no bond or cord crosses the cabinet diagonally: every segment of the
+    # rack-internal PE cords and ear bonds is parallel to an axis
+    rack = rm.qblox_rack()
+    for c in rack.conductors:
+        if c.name.endswith(("_ears", "_pe")) and c.name.startswith(("QBX", "SERVER", "SWITCH")):
+            seg = np.diff(rack.route(c), axis=0)
+            moving = np.count_nonzero(np.abs(seg) > 1e-9, axis=1)
+            assert np.all(moving[1:] <= 1), c.name  # first leg leaves the chassis
