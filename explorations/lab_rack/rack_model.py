@@ -392,6 +392,7 @@ def qblox_rack(opt: Optional[RackOptions] = None) -> Rack:
     pe_r, pe_a = cu(1.0)  # IEC cord PE core
     pdu_r, pdu_a = cu(1.5)
     bond_r, bond_a = cu(6.0)
+    # bond_r, bond_a = cu(16.0)
     bpe_r, bpe_a = cu(2.5)
     rear = 0.85
     nodes = {
@@ -401,8 +402,8 @@ def qblox_rack(opt: Optional[RackOptions] = None) -> Rack:
                         group="building"),
     }
     rack_units = {
-        "QBX_DC1": 4, "QBX_DC2": 8, "QBX_RF1": 12, "QBX_RF2": 16,
-        "SERVER": 30, "SWITCH": 40,
+        "QBX_DC1": 42, "QBX_DC2": 21, "QBX_RF1": 37, "QBX_RF2": 26,
+        "SERVER": 2, "SWITCH": 28,
     }
     # body heights in rack units, for the drawing only -- placeholders
     height_u = {"QBX_DC1": 2, "QBX_DC2": 2, "QBX_RF1": 2, "QBX_RF2": 2, "SERVER": 2, "SWITCH": 1}
