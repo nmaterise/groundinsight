@@ -67,7 +67,7 @@ def main():
     show(rm.solve(rack, 50.0, [line]).table())
 
     print("\nC) 1 mA protective-conductor current from each mains-powered chassis, 50 Hz:")
-    inj = {n: 1e-3 for n in ("QBX_DC1", "QBX_DC2", "QBX_RF1", "QBX_RF2", "SERVER", "SWITCH")}
+    inj = {n: 1e-3 for n in MAINS}
     inj["WALL_PE"] = -sum(inj.values())
     show(rm.solve(rack, 50.0, injections=inj).table())
 
@@ -97,7 +97,7 @@ def main():
     mains_faults(replace(base, rack_ear_bond_ohm=None), "no rack-ear bond (painted)")
 
 
-MAINS = ("QBX_DC1", "QBX_DC2", "QBX_RF1", "QBX_RF2", "SERVER", "SWITCH")
+MAINS = ("QBX_DC1", "QBX_DC2", "QBX_RF1", "QBX_RF2", "SERVER", "SWITCH", "CDU")
 I_A = 80.0  # B16 MCB: 5 x In, the top of the instantaneous range of IEC 60898-1 type B
 K_CU = 115.0  # adiabatic k, Cu with PVC insulation (IEC 60364-5-54) -- check the cable's
 

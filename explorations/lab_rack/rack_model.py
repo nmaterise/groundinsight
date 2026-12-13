@@ -368,7 +368,9 @@ class RackOptions:
 
     rack_ear_bond_ohm: Optional[float] = 0.05  # None: painted rails, no bond
     ethernet: str = "utp"  # 'utp' (no galvanic path) or 'stp' (shield bonds chassis)
-    windfreak_ref_coax: bool = True  # 10 MHz reference from a cluster to each generator
+    cluster_ref_coax: bool = True  # 10 MHz reference from the CDU to each cluster
+    cluster_linq_usb: bool = True  # LINQ USB-C, QBX_DC1-QBX_RF1 and QBX_RF2-QBX_DC2
+    windfreak_ref_coax: bool = True  # 10 MHz reference from the CDU to each generator
     windfreak_usb_to_server: bool = True
     windfreak_pe: bool = False  # True if a generator's supply ties its chassis to PE
     fridge: bool = True  # a cryostat earthed at another socket
@@ -382,7 +384,9 @@ class RackOptions:
 
 def qblox_rack(opt: Optional[RackOptions] = None) -> Rack:
     """
-    The rack of the question: 2 DC + 2 RF clusters, 4 generators, server, switch.
+    The rack of the question: 2 DC + 2 RF clusters, 4 generators, server, switch,
+    and a clock distribution unit (CDU) that sends the 10 MHz reference to the
+    clusters and the generators.
 
     Coordinates in m: x across the rack (0..0.6), y front to rear (0..1.0),
     z up. Heights, cable routes, contact resistances and cable counts are
@@ -403,10 +407,11 @@ def qblox_rack(opt: Optional[RackOptions] = None) -> Rack:
     }
     rack_units = {
         "QBX_DC1": 42, "QBX_DC2": 21, "QBX_RF1": 37, "QBX_RF2": 26,
-        "SERVER": 2, "SWITCH": 28,
+        "SERVER": 2, "SWITCH": 28, "CDU": 32,
     }
     # body heights in rack units, for the drawing only -- placeholders
-    height_u = {"QBX_DC1": 2, "QBX_DC2": 2, "QBX_RF1": 2, "QBX_RF2": 2, "SERVER": 2, "SWITCH": 1}
+    height_u = {"QBX_DC1": 2, "QBX_DC2": 2, "QBX_RF1": 2, "QBX_RF2": 2, "SERVER": 2, "SWITCH": 1,
+                "CDU": 1}
     for name, unit in rack_units.items():
         z0 = unit * U - height_u[name] * U / 2
         nodes[name] = Node(name, (0.30, rear, unit * U), group="instrument",
@@ -437,7 +442,7 @@ def qblox_rack(opt: Optional[RackOptions] = None) -> Rack:
     for k in range(1, 5):
         wf = f"WF{k}"
         if opt.windfreak_ref_coax:
-            cond.append(Conductor(f"{wf}_ref", "QBX_RF1", wf, opt.coax_r_per_m, opt.coax_radius_m,
+            cond.append(Conductor(f"{wf}_ref", "CDU", wf, opt.coax_r_per_m, opt.coax_radius_m,
                                   "coax_shield", via=[(0.20, 0.60, 14 * U)], signal="10 MHz ref"))
         if opt.windfreak_usb_to_server:
             cond.append(Conductor(f"{wf}_usb", wf, "SERVER", opt.usb_shield_r_per_m, 0.002,
@@ -445,14 +450,31 @@ def qblox_rack(opt: Optional[RackOptions] = None) -> Rack:
         if opt.windfreak_pe:
             cond.append(Conductor(f"{wf}_pe", wf, "PDU_PE", pe_r, pe_a, "pe_cord",
                                   via=[(0.50, 0.95, 22 * U)], r_contact_ohm=0.01))
-    for other in ("QBX_DC1", "QBX_DC2", "QBX_RF2"):
-        cond.append(Conductor(f"sync_{other}", "QBX_RF1", other, opt.coax_r_per_m,
-                              opt.coax_radius_m, "coax_shield", via=[(0.45, 0.90, 10 * U)],
-                              signal="ref / sync"))
+    if opt.cluster_ref_coax:
+        # CDU rear panel, down or up the rear right of the cabinet to each cluster
+        z_cdu = nodes["CDU"].pos[2]
+        for name in ("QBX_DC1", "QBX_DC2", "QBX_RF1", "QBX_RF2"):
+            cond.append(Conductor(f"ref_{name}", "CDU", name, opt.coax_r_per_m,
+                                  opt.coax_radius_m, "coax_shield",
+                                  via=[(0.45, 0.90, z_cdu), (0.45, 0.90, nodes[name].pos[2])],
+                                  signal="10 MHz ref"))
+    if opt.cluster_linq_usb:
+        # LINQ (USB-C) between paired clusters, down the rear left of the cabinet
+        for a, b in (("QBX_DC1", "QBX_RF1"), ("QBX_RF2", "QBX_DC2")):
+            cond.append(Conductor(f"linq_{a}_{b}", a, b, opt.usb_shield_r_per_m, 0.002,
+                                  "usb_shield",
+                                  via=[(0.15, 0.90, nodes[a].pos[2]),
+                                       (0.15, 0.90, nodes[b].pos[2])],
+                                  signal="LINQ"))
     if opt.fridge:
-        nodes["FRIDGE"] = Node("FRIDGE", (3.50, 0.50, 2.60), group="cryostat",
-                               box=((3.10, 0.10, 0.0), (3.90, 0.90, 2.60)))
-        nodes["WALL2_PE"] = Node("WALL2_PE", (3.50, 2.50, 0.30), group="building")
+        fridge_x, fridge_y, fridge_z = 2.0, 0.5, 2.6 # 3.50, 0.50, 2.60
+        fridge_wx = 0.8
+        fridge_wy = 0.8
+        wall_dist = 2.0
+        nodes["FRIDGE"] = Node("FRIDGE", (fridge_x, fridge_y, fridge_z), group="cryostat",
+                               box=((fridge_x - fridge_wx / 2, fridge_y - fridge_wy / 2, 0.0), 
+                                    (fridge_x + fridge_wx / 2, fridge_y + fridge_wy / 2, fridge_z)))
+        nodes["WALL2_PE"] = Node("WALL2_PE", (fridge_x, fridge_y + wall_dist, 0.30), group="building")
         top = (0.30, 0.50, 2.10)
         coax_to_fridge = ("QBX_DC1", "QBX_DC2", "QBX_RF1", "QBX_RF2") if opt.fridge_coax else ()
         for name in coax_to_fridge:
@@ -464,7 +486,8 @@ def qblox_rack(opt: Optional[RackOptions] = None) -> Rack:
             cond.append(Conductor(f"WF{k}_to_fridge", f"WF{k}", "FRIDGE", opt.coax_r_per_m,
                                   opt.coax_radius_m, "coax_shield", via=[top], signal="pump / LO"))
         cond.append(Conductor("fridge_pe", "FRIDGE", "WALL2_PE", pdu_r, pdu_a, "pe_cord",
-                              via=[(3.50, 0.60, 0.05), (3.50, 2.40, 0.05)]))
+                              via=[(fridge_x, fridge_y + 0.1, 0.05),
+                                   (fridge_x, fridge_y + wall_dist - 0.1, 0.05)]))
         cond.append(Conductor("building_pe", "WALL_PE", "WALL2_PE", bpe_r, bpe_a,
                               "building_pe"))
     return Rack(nodes, cond)
@@ -786,7 +809,7 @@ def _draw_fields(ax, fields, lo, hi):
             if np.linalg.norm(b) > 0:
                 d = 0.6 * b / np.linalg.norm(b)
                 ax.quiver(lo[0], lo[1], hi[2], *d, color="crimson", lw=2)
-                ax.text(lo[0], lo[1], hi[2] + 0.15, f"B {1e6 * np.linalg.norm(b):.3g} uT",
+                ax.text(lo[0], lo[1], hi[2] + 0.25, rf"B {1e6 * np.linalg.norm(b):.3g} $\mu$T",
                         color="crimson", fontsize=8)
         elif isinstance(f, LineCurrent):
             s = np.asarray(f.direction, dtype=float)

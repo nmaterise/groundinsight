@@ -165,7 +165,7 @@ def test_routes_follow_the_frame():
     # rack-internal PE cords and ear bonds is parallel to an axis
     rack = rm.qblox_rack()
     for c in rack.conductors:
-        if c.name.endswith(("_ears", "_pe")) and c.name.startswith(("QBX", "SERVER", "SWITCH")):
+        if c.name.endswith(("_ears", "_pe")) and c.name.startswith(("QBX", "SERVER", "SWITCH", "CDU")):
             seg = np.diff(rack.route(c), axis=0)
             moving = np.count_nonzero(np.abs(seg) > 1e-9, axis=1)
             assert np.all(moving[1:] <= 1), c.name  # first leg leaves the chassis

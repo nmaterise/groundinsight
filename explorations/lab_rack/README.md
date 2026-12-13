@@ -7,7 +7,8 @@ placeholder to be replaced with measured or data-sheet values.
 ## Question
 
 A 19-inch rack holds two DC and two RF Qblox clusters, four Windfreak
-generators, a control server and an Ethernet switch. What circuit model
+generators, a clock distribution unit (CDU), a control server and an Ethernet
+switch. What circuit model
 describes how they are connected and earthed, and how large are the currents
 that lab fields drive around the ground loops this wiring forms?
 
@@ -44,14 +45,15 @@ with Kirchhoff's current law at every node, by modified nodal analysis.
 
 | Connection | Modelled as | Option |
 |---|---|---|
-| Clusters, server, switch → PDU | PE core, 1.0 mm² | always |
+| Clusters, CDU, server, switch → PDU | PE core, 1.0 mm² | always |
 | Rack-mounted chassis → rack frame (ears, rails) | contact resistance | `rack_ear_bond_ohm` (None = painted rails) |
 | PDU → wall socket; PDU → rack frame | PE core 1.5 mm²; 6 mm² strap | always |
 | Ethernet to switch | open (UTP) or shield | `ethernet="utp"/"stp"` |
-| 10 MHz reference, cluster → each generator | coax shield | `windfreak_ref_coax` |
+| 10 MHz reference, CDU → each cluster | coax shield | `cluster_ref_coax` |
+| 10 MHz reference, CDU → each generator | coax shield | `windfreak_ref_coax` |
 | Generators → server, USB | USB shield | `windfreak_usb_to_server` |
 | Generator supply | floating adapter or PE | `windfreak_pe` |
-| Ref/sync between clusters | coax shields | always |
+| LINQ, `QBX_DC1`–`QBX_RF1` and `QBX_RF2`–`QBX_DC2` | USB-C shield | `cluster_linq_usb` |
 | Cluster outputs and generator outputs → cryostat | coax bundles | `fridge`, `lines_per_cluster` |
 | Cryostat → its own socket; building PE between sockets | PE cores | `fridge` |
 
@@ -72,6 +74,10 @@ and which connectors the wiring actually uses.
 | 230 V mains fault (`mains_fault`, fault in `QBX_DC1` and in `SERVER`) | fully coupled oracle `tests/_reference_mna.solve_coupled`: line, PE, shields and electrodes solved together, EMF as excitation | 1e-9 in `I_F`, potentials and every shield current |
 
 ## Results with the placeholder inputs
+
+> **Stale:** the numbers below predate the CDU and the LINQ links (the
+> reference then came from `QBX_RF1` over coax). Rerun the script for current
+> values.
 
 `poetry run python explorations/lab_rack/example_qblox_rack.py`, 1 µT RMS stray
 field, 0.03 Ω/m coax braid:
@@ -97,6 +103,8 @@ These numbers rank wiring choices; they are not predictions for a specific
 lab until the stray field is measured and the cable data replaced.
 
 ## Mains fault in an instrument (scenario F)
+
+> **Stale:** the table and figures below predate the CDU and the LINQ links.
 
 `mains_fault(rack, chassis)` solves a bolted 230 V line-to-chassis fault with
 `groundinsight.solve_fault_loop`. The fault current follows from `U0` and the
